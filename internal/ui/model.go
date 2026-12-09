@@ -34,10 +34,6 @@ const (
 	ungroupedKey    = "workstream:ungrouped"
 	orphanedKey     = "workstream:orphaned"
 
-	// A reply inherits the runner and root of the session it targets, so the
-	// cycle keys have nothing to act on until the composer leaves reply mode.
-	replyTargetFixedNotice = "reply uses the target's runner and root · Esc to compose a new session"
-
 	// archiveChord archives the selected workstream. Every other letter in
 	// "archive" was already spoken for — a is line start, r rename, c quit,
 	// h backspace, i is Tab, e is line end — and v is the one that was free.
@@ -183,10 +179,14 @@ type Model struct {
 	inputColumn    int
 	inputColumnSet bool
 
-	// replyTarget is the session ID the composer commits to, pinned when the
-	// reply key is pressed rather than read from the cursor at commit time, so
-	// browsing the list while drafting cannot silently redirect the message.
-	// Empty means the composer starts a new session.
+	// composerMode selects reply (default) vs new-session mode when no organize
+	// edit owns the input bar.
+	composerMode composerMode
+
+	// replyTarget is the live session ID pinned when the user starts typing in
+	// reply mode, rather than read from the cursor at commit time, so the draft
+	// can never be silently redirected. Empty when unpinned (empty draft or
+	// typing with no live session selected).
 	replyTarget string
 
 	screen         screenKind
@@ -397,15 +397,20 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		// the composer prefix would keep naming a destination that is gone.
 		if m.composerEditTarget != "" && !m.composerEditTargetExists() {
 			m.cancelComposerEdit()
-			m.notice = "rename target is gone · composing a new session"
+			m.notice = "rename target is gone"
 		}
 		// A pinned target that died can no longer receive the draft, and leaving
 		// the prefix pointing at it would promise delivery the composer cannot
-		// keep. Drop back to new-session mode and say so once.
+		// keep. Release the pin and stay in reply mode so Enter cannot spawn a
+		// session by accident.
 		if m.replyTarget != "" {
 			if target, found := m.session(m.replyTarget); !found || !target.Alive() {
 				m.replyTarget = ""
-				m.notice = "reply target ended · composing a new session"
+				if len(m.input) > 0 {
+					m.notice = "reply target ended · Esc to discard draft"
+				} else {
+					m.notice = "reply target ended"
+				}
 			}
 		}
 		m.restoreSelection()
@@ -453,6 +458,8 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.busy = false
 		if message.session.ID != "" {
 			m.clearInput()
+			m.composerMode = composerModeReply
+			m.replyTarget = ""
 			m.selected = sessionRowKey(message.session)
 			m.confirmStop, m.confirmDelete, m.confirmArchive = "", "", ""
 		}
@@ -470,12 +477,11 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.clearInput()
-		// The pin exists to protect one message in flight, so a delivered reply
-		// consumes it. Holding the target past the send would aim the next Enter
-		// at a conversation the user is done with, and staying is the mode that
-		// needs the extra keystroke rather than leaving.
+		// A delivered reply releases its pin so navigation works freely again,
+		// while keeping the composer in reply mode for the next follow-up.
 		m.replyTarget = ""
-		m.notice = "message sent · " + format.ShortID(message.id) + " · composing a new session"
+		m.composerMode = composerModeReply
+		m.notice = "message sent · " + format.ShortID(message.id)
 		m.confirmStop, m.confirmDelete, m.confirmArchive = "", "", ""
 		return m, tea.Batch(m.requestSnapshot(), m.requestPreview(message.id))
 
@@ -725,35 +731,9 @@ func (m Model) handleKey(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	prompt := strings.TrimSpace(draft)
 	// The destination is chosen before typing and stays visible in the composer
 	// prefix, so these bindings only ever change or announce the destination.
-	// Enter alone commits, and it commits to whatever the prefix shows. While an
-	// organize edit owns the composer they are inert: the reply key defaults to
-	// Space, which has to stay typeable inside a workstream name.
-	if m.composerEdit == composerEditNone {
-		switch bindingStroke {
-		case m.settings.ReplyKey():
-			// Only an untouched composer is a mode switch; afterwards the key is
-			// ordinary text, which is what makes a leading space typeable at all.
-			if m.replyTarget == "" && len(m.input) == 0 {
-				return m.beginReply()
-			}
-		case m.settings.CycleRunnerKey():
-			if m.replyTarget != "" {
-				m.notice = replyTargetFixedNotice
-				return m, nil
-			}
-			m.backend = m.backend.Next()
-			m.notice = "new sessions use " + string(m.backend)
-			return m, nil
-		case m.settings.CycleRootKey():
-			if m.replyTarget != "" {
-				m.notice = replyTargetFixedNotice
-				return m, nil
-			}
-			if m.cycleSelectedRoot(1) {
-				m.notice = "launch root · " + format.CompactPath(m.launchRoot())
-			}
-			return m, nil
-		}
+	// Enter alone commits, and it commits to whatever the prefix shows.
+	if updated, cmd, handled := m.handleComposerModeKey(bindingStroke); handled {
+		return updated, cmd
 	}
 	if m.handleComposerShortcut(bindingStroke) {
 		m.notice = ""
@@ -805,25 +785,8 @@ func (m Model) handleKey(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.reorderSelection(1)
 
 	case "esc":
-		if m.composerEdit != composerEditNone {
-			m.cancelComposerEdit()
-			m.notice = "canceled · composing a new session"
-			return m, nil
-		}
-		// A reply releases in one press and takes its draft with it. Clearing the
-		// text first would leave a follow-up sitting in a composer now aimed at a
-		// new session, where the next Enter spawns a real one — the asymmetric
-		// mistake the pinned-destination model exists to prevent.
-		if m.replyTarget != "" {
-			m.replyTarget = ""
-			m.clearInput()
-			m.notice = "composing a new session"
-			return m, nil
-		}
-		if len(m.input) > 0 {
-			m.clearInput()
-			m.notice = "composer cleared"
-			return m, nil
+		if updated, cmd, handled := m.handleComposerEscape(); handled {
+			return updated, cmd
 		}
 		// Esc resets the cursor rather than quitting. Exiting on a stray Esc over
 		// an already-empty composer is too easy to do by accident, and Ctrl-C is
@@ -940,9 +903,12 @@ func (m Model) handleKey(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if prompt != "" {
 			return m.commitComposer(draft)
 		}
-		// An empty composer in reply mode keeps the pinned target, so Enter must
-		// not attach to whatever the cursor happens to sit on instead.
-		if m.replyTarget != "" {
+		// A pinned reply or non-empty whitespace draft must not fall through to
+		// attaching or collapsing the row underneath.
+		if m.replyTarget != "" || len(m.input) > 0 {
+			if m.inReplyMode() && m.replyTarget == "" {
+				m.errorText = m.noLiveReplyTargetError()
+			}
 			return m, nil
 		}
 		row, ok := m.selectedRow()
@@ -952,7 +918,7 @@ func (m Model) handleKey(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		selected, ok := m.selectedSession()
 		if !ok {
-			m.errorText = "type a task to start a session"
+			m.errorText = "select a session to attach, or press " + helpKeyLabel(m.settings.ReplyKey()) + " to start a new session"
 			return m, nil
 		}
 		if !selected.Available() {
@@ -988,7 +954,10 @@ func (m Model) handleKey(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 // message reaches the right session, but a list that scrolls underneath a reply
 // invites reading the wrong row's preview as the conversation being answered.
 func (m Model) selectionLocked() bool {
-	return m.replyTarget != "" || m.composerEdit != composerEditNone
+	if m.composerEdit != composerEditNone {
+		return true
+	}
+	return m.inReplyMode() && (m.replyTarget != "" || len(m.input) > 0)
 }
 
 func (m Model) reportSelectionLock() (tea.Model, tea.Cmd) {
@@ -996,36 +965,31 @@ func (m Model) reportSelectionLock() (tea.Model, tea.Cmd) {
 		m.notice = "finish with Enter or cancel with Esc to move again"
 		return m, nil
 	}
-	m.notice = "replying to " + format.ShortID(m.replyTarget) + " · Esc to compose a new session"
-	return m, nil
-}
-
-// beginReply pins the selected session as the composer's destination. The pin
-// is taken here, while the composer is still empty, so the message can only
-// ever reach the session named in the prefix the user typed under.
-func (m Model) beginReply() (tea.Model, tea.Cmd) {
-	selected, ok := m.selectedSession()
-	if !ok || !selected.Alive() {
-		m.errorText = "select a live session before replying"
+	if m.replyTarget != "" {
+		m.notice = "replying to " + format.ShortID(m.replyTarget) + " · clear draft or Esc to move again"
 		return m, nil
 	}
-	m.replyTarget = selected.ID
-	m.notice = "replying to " + format.ShortID(selected.ID) + " · Esc to compose a new session"
+	m.notice = "clear draft or Esc to move again"
 	return m, nil
 }
 
 // commitComposer routes the draft to the destination the composer has been
 // displaying, which is the whole point of choosing that destination up front.
+// Reply mode never falls through to spawning a new session.
 func (m Model) commitComposer(draft string) (tea.Model, tea.Cmd) {
-	if m.replyTarget == "" {
+	if m.inNewSessionMode() {
 		m.busy = true
 		m.notice = "starting " + string(m.backend) + "…"
 		return m, m.startCmd(draft)
 	}
+	if m.replyTarget == "" {
+		m.errorText = m.noLiveReplyTargetError()
+		return m, nil
+	}
 	target, ok := m.session(m.replyTarget)
 	if !ok || !target.Alive() {
 		m.replyTarget = ""
-		m.errorText = "reply target is no longer live · composing a new session"
+		m.errorText = "reply target is no longer live · Esc to discard draft"
 		return m, nil
 	}
 	m.busy = true
@@ -1444,6 +1408,7 @@ func (m Model) reorderSelection(delta int) (tea.Model, tea.Cmd) {
 func (m *Model) beginComposerEdit(mode composerEditMode, target, value string) {
 	m.composerEdit = mode
 	m.composerEditTarget = target
+	m.composerMode = composerModeReply
 	m.replyTarget = ""
 	m.markedSession = ""
 	m.input = splitGraphemes(inlineSafeText(value))
@@ -1455,6 +1420,8 @@ func (m *Model) beginComposerEdit(mode composerEditMode, target, value string) {
 func (m *Model) cancelComposerEdit() {
 	m.composerEdit = composerEditNone
 	m.composerEditTarget = ""
+	m.composerMode = composerModeReply
+	m.replyTarget = ""
 	m.composerRootSlot, m.composerRootOriginal, m.confirmRootRemoval = 0, "", ""
 	m.clearInput()
 }
@@ -1962,13 +1929,16 @@ func (m Model) renderComposer() string {
 	prefix := m.composerPrefix()
 	composer := strings.Join(m.renderComposerInput(prefix), "\n")
 	// The chords are named as a family rather than spelled out. Five verbs plus
-	// four launch bindings does not fit a terminal width anyone uses, and the
+	// launch bindings does not fit a terminal width anyone uses, and the
 	// pointer to full help is the one part that must never be the bit truncated.
-	help := fmt.Sprintf("Enter start · %s reply · %s runner · %s root · Ctrl-N/R/T/O/V organize · ? help",
-		helpKeyLabel(m.settings.ReplyKey()), helpKeyLabel(m.settings.CycleRunnerKey()),
-		helpKeyLabel(m.settings.CycleRootKey()))
-	if m.replyTarget != "" {
-		help = "Enter send · Esc compose a new session · Shift-Enter newline · Ctrl-G resize · ? help"
+	help := fmt.Sprintf("Type reply · %s new session · Enter attach · Ctrl-N/R/T/O/V organize · ? help",
+		helpKeyLabel(m.settings.ReplyKey()))
+	if m.inNewSessionMode() {
+		help = fmt.Sprintf("Enter start · %s/Esc reply · %s runner · %s root · Ctrl-N/R/T/O/V organize · ? help",
+			helpKeyLabel(m.settings.ReplyKey()), helpKeyLabel(m.settings.CycleRunnerKey()),
+			helpKeyLabel(m.settings.CycleRootKey()))
+	} else if m.replyTarget != "" || len(m.input) > 0 {
+		help = "Enter send · Esc discard draft · Shift-Enter newline · Ctrl-G resize · ? help"
 	}
 	if m.markedSession != "" {
 		help = "◆ " + format.ShortID(m.markedSession) + " marked · select a workstream and press Ctrl-T · Esc cancels"
@@ -1990,7 +1960,7 @@ func (m Model) renderComposer() string {
 }
 
 // composerPrefix names the destination Enter will commit to. It is the only
-// thing distinguishing a new session from a reply, so it has to read as a
+// thing distinguishing a reply from a new session, so it has to read as a
 // different bar rather than a subtle variation on the same one.
 func (m Model) composerPrefix() string {
 	// An organize edit is one more destination rather than a separate input, so
@@ -2002,19 +1972,8 @@ func (m Model) composerPrefix() string {
 		}
 		return noticeStyle.Bold(true).Render(text)
 	}
-	if m.replyTarget != "" {
-		target, found := m.session(m.replyTarget)
-		label := format.ShortID(m.replyTarget)
-		style := mutedStyle.Bold(true)
-		if found {
-			label += " · " + m.sessionDisplayTitle(target)
-			style = backendStyle(target.Backend).Bold(true)
-		}
-		text := "↳ reply " + label + " › "
-		if lipgloss.Width(text) > max(1, m.width-8) {
-			text = truncatePlain(text, max(4, m.width-8))
-		}
-		return style.Render(text)
+	if m.inReplyMode() {
+		return m.replyComposerPrefix()
 	}
 	contextLabel := m.workstreamName(m.launchWorkstreamID()) + " · " + format.CompactPath(m.launchRoot())
 	prefixText := string(m.backend) + " · " + contextLabel + " › "
@@ -2023,6 +1982,21 @@ func (m Model) composerPrefix() string {
 		prefixText = string(m.backend) + " · " + contextLabel + " › "
 	}
 	return backendStyle(m.backend).Bold(true).Render(prefixText)
+}
+
+func (m Model) replyComposerPrefix() string {
+	var text string
+	style := mutedStyle.Bold(true)
+	if target, ok := m.activeReplyTarget(); ok {
+		text = "↳ reply " + format.ShortID(target.ID) + " · " + m.sessionDisplayTitle(target) + " › "
+		style = backendStyle(target.Backend).Bold(true)
+	} else {
+		text = fmt.Sprintf("↳ reply · no live session selected — %s for new session", helpKeyLabel(m.settings.ReplyKey()))
+	}
+	if lipgloss.Width(text) > max(1, m.width) {
+		text = truncatePlain(text, max(1, m.width))
+	}
+	return style.Render(text)
 }
 
 func (m Model) renderSettings() string {
@@ -2044,8 +2018,8 @@ func (m Model) settingsLines() []string {
 		m.automaticTitleSettingsLine(),
 		"", lipgloss.NewStyle().Bold(true).Render(" composer keys"),
 		mutedStyle.Render(" commit ") + "Enter sends to the destination shown in the composer",
-		mutedStyle.Render(" empty  ") + helpKeyLabel(m.settings.ReplyKey()) + " reply to selection",
-		mutedStyle.Render(" any    ") + helpKeyLabel(m.settings.CycleRunnerKey()) + " cycle runner · " + helpKeyLabel(m.settings.CycleRootKey()) + " cycle root",
+		mutedStyle.Render(" empty  ") + helpKeyLabel(m.settings.ReplyKey()) + " new session composer (toggle with reply)",
+		mutedStyle.Render(" new    ") + helpKeyLabel(m.settings.CycleRunnerKey()) + " cycle runner · " + helpKeyLabel(m.settings.CycleRootKey()) + " cycle root",
 		"", lipgloss.NewStyle().Bold(true).Render(" launch commands"),
 	}
 	for _, backend := range []shepherd.Backend{shepherd.BackendCodex, shepherd.BackendClaude} {
@@ -2336,11 +2310,15 @@ func (m *Model) insertText(value string) {
 	if len(inserted) == 0 {
 		return
 	}
+	wasEmpty := len(m.input) == 0
 	tail := append([]string(nil), m.input[m.inputCursor:]...)
 	m.input = append(m.input[:m.inputCursor], inserted...)
 	m.input = append(m.input, tail...)
 	m.inputCursor += len(inserted)
 	m.resetInputColumn()
+	if wasEmpty {
+		m.pinReplyTarget()
+	}
 }
 
 func (m *Model) deletePreviousWord() {
@@ -2351,6 +2329,7 @@ func (m *Model) deletePreviousWord() {
 	m.input = append(m.input[:start], m.input[m.inputCursor:]...)
 	m.inputCursor = start
 	m.resetInputColumn()
+	m.releaseReplyPinIfEmpty()
 }
 
 func (m *Model) clearInput() {

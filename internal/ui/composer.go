@@ -4,10 +4,161 @@ import (
 	"fmt"
 	"strings"
 
+	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/ez-gz/shepherd/internal/control"
+	"github.com/ez-gz/shepherd/internal/format"
 )
 
 const maxComposerInputRows = 5
+
+// composerMode chooses between the two regular composer destinations when no
+// organize edit owns the input bar. Reply is the zero value so the dashboard
+// always opens in reply mode.
+type composerMode uint8
+
+const (
+	composerModeReply composerMode = iota
+	composerModeNewSession
+)
+
+func (m Model) inReplyMode() bool {
+	return m.composerEdit == composerEditNone && m.composerMode == composerModeReply
+}
+
+func (m Model) inNewSessionMode() bool {
+	return m.composerEdit == composerEditNone && m.composerMode == composerModeNewSession
+}
+
+// activeReplyTarget returns the live session the reply composer is currently
+// aimed at. While empty it follows the cursor; once a draft starts, only the
+// pinned target counts so moving or a dead session cannot silently redirect it.
+func (m Model) activeReplyTarget() (control.Session, bool) {
+	if !m.inReplyMode() {
+		return control.Session{}, false
+	}
+	if m.replyTarget != "" {
+		target, ok := m.session(m.replyTarget)
+		return target, ok && target.Alive()
+	}
+	if len(m.input) > 0 {
+		return control.Session{}, false
+	}
+	selected, ok := m.selectedSession()
+	return selected, ok && selected.Alive()
+}
+
+// pinReplyTarget locks the current live selection when the first character
+// enters an empty reply draft.
+func (m *Model) pinReplyTarget() {
+	if !m.inReplyMode() || m.replyTarget != "" {
+		return
+	}
+	if selected, ok := m.selectedSession(); ok && selected.Alive() {
+		m.replyTarget = selected.ID
+	}
+}
+
+// releaseReplyPinIfEmpty unlocks selection once editing clears the draft back
+// to empty, so backspacing away a false start immediately restores navigation.
+func (m *Model) releaseReplyPinIfEmpty() {
+	if len(m.input) == 0 {
+		m.replyTarget = ""
+	}
+}
+
+func (m Model) replyTargetFixedNotice() string {
+	key := helpKeyLabel(m.settings.ReplyKey())
+	if len(m.input) > 0 || m.replyTarget != "" {
+		return "reply uses the target's runner and root · Esc then " + key + " for a new session"
+	}
+	return "reply uses the target's runner and root · " + key + " for a new session"
+}
+
+func (m Model) noLiveReplyTargetError() string {
+	return "no live session selected · press Esc then " + helpKeyLabel(m.settings.ReplyKey()) + " for a new session"
+}
+
+// toggleComposerMode flips an empty composer between reply mode and new-session
+// mode. Once text is present, the same binding falls through as ordinary input.
+func (m Model) toggleComposerMode() (tea.Model, tea.Cmd) {
+	if m.inReplyMode() {
+		m.composerMode = composerModeNewSession
+		m.replyTarget = ""
+		m.notice = "new session composer · " + helpKeyLabel(m.settings.ReplyKey()) + " or Esc to reply"
+		return m, nil
+	}
+	m.composerMode = composerModeReply
+	m.replyTarget = ""
+	m.notice = "reply mode"
+	return m, nil
+}
+
+// handleComposerModeKey handles the configured composer bindings (mode toggle,
+// runner cycle, and root cycle) when no organize edit owns the composer.
+func (m Model) handleComposerModeKey(bindingStroke string) (tea.Model, tea.Cmd, bool) {
+	if m.composerEdit != composerEditNone {
+		return m, nil, false
+	}
+	switch bindingStroke {
+	case m.settings.ReplyKey():
+		// Only an empty, unpinned composer switches modes; afterwards the key
+		// falls through as ordinary text so Space stays typeable inside drafts.
+		if len(m.input) == 0 && m.replyTarget == "" {
+			updated, cmd := m.toggleComposerMode()
+			return updated, cmd, true
+		}
+		return m, nil, false
+	case m.settings.CycleRunnerKey():
+		if m.inReplyMode() {
+			m.notice = m.replyTargetFixedNotice()
+			return m, nil, true
+		}
+		m.backend = m.backend.Next()
+		m.notice = "new sessions use " + string(m.backend)
+		return m, nil, true
+	case m.settings.CycleRootKey():
+		if m.inReplyMode() {
+			m.notice = m.replyTargetFixedNotice()
+			return m, nil, true
+		}
+		if m.cycleSelectedRoot(1) {
+			m.notice = "launch root · " + format.CompactPath(m.launchRoot())
+		}
+		return m, nil, true
+	}
+	return m, nil, false
+}
+
+// handleComposerEscape owns Esc transitions inside the composer: canceling an
+// organize edit, discarding a reply draft and releasing its pin while staying
+// in reply mode, clearing a new-session draft, or leaving an empty new-session
+// composer back to reply mode.
+func (m Model) handleComposerEscape() (tea.Model, tea.Cmd, bool) {
+	if m.composerEdit != composerEditNone {
+		m.cancelComposerEdit()
+		m.notice = "canceled"
+		return m, nil, true
+	}
+	if m.inReplyMode() {
+		if m.replyTarget != "" || len(m.input) > 0 {
+			m.replyTarget = ""
+			m.clearInput()
+			m.notice = "reply draft discarded"
+			return m, nil, true
+		}
+		return m, nil, false
+	}
+	if len(m.input) > 0 {
+		m.clearInput()
+		m.notice = "composer cleared"
+		return m, nil, true
+	}
+	m.composerMode = composerModeReply
+	m.replyTarget = ""
+	m.notice = "reply mode"
+	return m, nil, true
+}
 
 type composerLine struct {
 	start int
@@ -178,6 +329,7 @@ func (m *Model) deleteInputBackward() {
 	m.input = append(m.input[:m.inputCursor-1], m.input[m.inputCursor:]...)
 	m.inputCursor--
 	m.resetInputColumn()
+	m.releaseReplyPinIfEmpty()
 }
 
 func (m *Model) deleteInputForward() {
@@ -186,6 +338,7 @@ func (m *Model) deleteInputForward() {
 	}
 	m.input = append(m.input[:m.inputCursor], m.input[m.inputCursor+1:]...)
 	m.resetInputColumn()
+	m.releaseReplyPinIfEmpty()
 }
 
 func (m *Model) deleteNextWord() {
@@ -195,6 +348,7 @@ func (m *Model) deleteNextWord() {
 	}
 	m.input = append(m.input[:m.inputCursor], m.input[end:]...)
 	m.resetInputColumn()
+	m.releaseReplyPinIfEmpty()
 }
 
 func (m *Model) deleteInputToLineStart() {
@@ -205,6 +359,7 @@ func (m *Model) deleteInputToLineStart() {
 	m.input = append(m.input[:start], m.input[m.inputCursor:]...)
 	m.inputCursor = start
 	m.resetInputColumn()
+	m.releaseReplyPinIfEmpty()
 }
 
 func (m *Model) deleteInputToLineEnd() {
@@ -217,6 +372,7 @@ func (m *Model) deleteInputToLineEnd() {
 	}
 	m.input = append(m.input[:m.inputCursor], m.input[end:]...)
 	m.resetInputColumn()
+	m.releaseReplyPinIfEmpty()
 }
 
 func composerClusterWidth(cluster string) int {
@@ -276,11 +432,11 @@ func composerCursorLine(lines []composerLine, cursor int) int {
 // own row above the text.
 //
 // A reply is the one destination that is worth a whole line. Its label carries
-// a session id and a title, so inline it pushes the cursor most of the way
-// across the terminal and a short message wraps for no reason. Everywhere else
-// the label is short and naming the destination on the same line as the text is
-// the point.
-func (m Model) composerPrefixOwnsALine() bool { return m.replyTarget != "" }
+// a session id and a title (or a plain no-live-session status), so inline it
+// pushes the cursor most of the way across the terminal and would shift the
+// layout on the first keystroke. Everywhere else the label is short and naming
+// the destination on the same line as the text is the point.
+func (m Model) composerPrefixOwnsALine() bool { return m.inReplyMode() }
 
 func (m Model) composerPrefixRows() int {
 	if m.composerPrefixOwnsALine() {

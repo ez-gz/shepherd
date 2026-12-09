@@ -246,9 +246,11 @@ agent request.
 V0 has one settings file, normally `~/.shepherd/config.json`. It contains a
 default runner, argv arrays for Codex and Claude, and three composer bindings:
 `reply`, `cycle_runner`, and `cycle_root`. Arrays preserve the exact
-executable/flag boundary and avoid shell parsing. `reply` acts only on an empty
-composer, where it is a mode switch rather than text; the cycle bindings act
-regardless of composer content. All three are live simultaneously and therefore
+executable/flag boundary and avoid shell parsing. `reply` (kept under that JSON
+name for config compatibility) acts only on an empty composer, where it toggles
+between the default reply mode and the new-session composer rather than
+inserting text; the cycle bindings act in new-session mode regardless of
+composer content. All three are live simultaneously and therefore
 may not share a key. `Enter` is the sole commit key and is deliberately not
 configurable, since a rebindable commit key would reintroduce the ambiguity the
 visible-destination model exists to remove.
@@ -575,28 +577,38 @@ unmistakable mode badge. The composer chooses its
 destination before the draft is typed rather than at the moment it is
 committed:
 
-- an empty composer is aimed at a new session;
-- empty `Space` aims it at the selected live session and pins that target;
-- `Enter` commits the draft to whichever of those the prefix names;
-- empty `Enter` attaches, and is inactive while aimed at a session; and
-- `Tab` and `Shift-Tab` cycle the runner and root with or without text.
+- reply is the default composer mode: while the draft is empty, the destination
+  follows whichever live session is selected and navigation remains free;
+- the first character typed (or pasted) in reply mode pins that live session
+  and locks navigation until the draft is sent, cleared back to empty, or
+  discarded with `Esc`;
+- empty `Space` switches to the new-session composer (and `Space` or `Esc` on
+  an empty new-session composer returns to reply mode);
+- `Enter` commits the draft to whichever destination the prefix names, and
+  reply mode never falls through to spawning a new session;
+- empty `Enter` attaches to a session or collapses/expands a workstream; and
+- `Tab` and `Shift-Tab` cycle the runner and root in new-session mode with or
+  without text.
 
 This is a deliberate reversal. An earlier iteration dispatched on the commit
 key — `Enter` created and `Tab` sent — which asked the user to hold the
 destination in memory and revealed the choice only after it fired. The failure
-was also asymmetric: a mistaken send is a no-op, while a mistaken create spawns
-a real session. Making the destination a visible, pinned mode moves that state
-onto the screen and makes a wrong choice correctable before it commits. The
-cost is one small mode; the benefit is a single unambiguous commit key, and
-cycle keys that no longer have to reserve themselves for the empty composer.
+was also asymmetric: a mistaken send is bounded, while a mistaken create spawns
+a real session. Making reply the default and making new-session creation an
+explicit, visible mode keeps accidental spawns impossible from reply mode while
+making the most common dashboard action — replying to the selected session —
+immediate.
 
-The target is pinned when `Space` is pressed rather than read from the cursor
-at commit time, so navigating the list while drafting cannot silently redirect
-a message. A pinned target that stops being live releases the mode and says so.
-The pin covers one message rather than the conversation: a delivered reply
-releases it and the composer returns to composing a new session, since a
-follow-up is one `Space` away while an accidental second reply is not
-recoverable. A refused send keeps both the pin and the draft for the retry.
+The target is pinned on the first character typed rather than read from the
+cursor at commit time, so navigating cannot silently redirect a draft. Clearing
+the draft back to empty releases the pin so navigation works again. When no
+live session is selected (a workstream row, or an exited or unavailable
+session), the reply prefix says so plainly; typing is allowed, but `Enter`
+refuses with an error and spawns nothing. A pinned target that stops being live
+releases the pin, stays in reply mode, and refuses `Enter` with an error rather
+than falling through to spawning a new session. A delivered reply releases the
+pin and stays in reply mode; a refused send keeps both the pin and the draft
+for the retry. A newly started session returns the composer to reply mode.
 
 When a workstream header is selected, empty `Enter` collapses/expands it instead
 of attaching. The composer always renders either the workstream and exact root a
@@ -624,21 +636,22 @@ destination, so it inherits paste, word motion, and grapheme handling instead of
 reimplementing them. `Esc` cancels it in one press.
 
 A reply is the one destination whose label takes a row of its own, with the
-draft starting on the next line. Its prefix carries a session id and a title,
-so inline it pushes the cursor most of the way across the terminal and a short
-message wraps for no reason. Every other prefix is short, and naming the
-destination beside the text is the point. The extra row is subtracted from the
-layout budget rather than added on top, so pinning a reply never pushes the
-list past the bottom of the screen.
+draft starting on the next line. Its prefix carries a session id and a title
+(or a plain no-live-session prompt), so inline it pushes the cursor most of the
+way across the terminal and would shift the layout on the first keystroke.
+Every other prefix is short, and naming the destination beside the text is the
+point. The extra row is subtracted from the layout budget rather than added on
+top, so reply mode never pushes the list past the bottom of the screen.
 
 Only one session is markable at a time. A batch move would be several
 non-atomic controller commands whose partial failure has no honest single-line
 outcome, so the UI does not offer a gesture whose result it cannot report.
 
-Marking, replying, and renaming all hold the list selection. The pin already
+Drafting a reply and renaming both hold the list selection. The pin already
 guarantees a message reaches the session named in the prefix, but a list that
 scrolls underneath a draft invites reading the wrong row's preview as the
-conversation being answered.
+conversation being answered. Clearing the reply draft back to empty releases
+the pin and immediately restores navigation.
 
 Roots are three verbs behind one chord. `Ctrl-O` opens the selected
 workstream's roots in the composer, starting at the root `Shift-Tab` has
@@ -691,13 +704,14 @@ rows back to the session list; `r` restores automatic sizing in either layout.
 The adjustment is process-local presentation state, not configuration or domain
 data.
 
-`Esc` never quits. It leaves a reply and discards its draft, then clears the
-composer, then releases a move mark, then parks the cursor on Ungrouped.
-Quitting is `Ctrl-C`, which works from every screen. A stray `Esc` over an empty
-composer used to end the session, which is a large consequence for a key people
-press to mean "never mind"; leaving a reply now takes the draft with it, because
-a follow-up left in a composer newly aimed at a new session would let the next
-`Enter` spawn a real one.
+`Esc` never quits. It cancels an organize edit (returning to reply mode),
+discards a reply draft and releases its pin (staying in reply mode), clears a
+new-session draft or returns an empty new-session composer to reply mode, then
+releases a move mark, then parks the cursor on Ungrouped. Quitting is `Ctrl-C`,
+which works from every screen. A stray `Esc` over an empty composer used to end
+the session, which is a large consequence for a key people press to mean "never
+mind"; discarding a reply draft stays in reply mode so a follow-up can never be
+stranded in a composer aimed at a new session.
 
 This makes the two most common actions one keystroke after typing while keeping
 their consequences distinct. A selected session's preview is always open, so

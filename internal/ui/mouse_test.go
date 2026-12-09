@@ -116,9 +116,24 @@ func TestMouseCannotRedirectPinnedComposer(t *testing.T) {
 	if !ok {
 		t.Fatal("fixture row is not a session")
 	}
-	model.replyTarget = selected.ID
 
+	// Empty reply mode allows free mouse selection.
 	updated, _ := model.Update(tea.MouseClickMsg(tea.Mouse{X: 10, Y: dashboardListTop + 2, Button: tea.MouseLeft}))
+	model = updated.(Model)
+	if model.selected != rows[2].key {
+		t.Fatalf("empty reply mode blocked mouse click: got %q, want %q", model.selected, rows[2].key)
+	}
+
+	// Typing a character pins the selection and locks mouse navigation.
+	model.selected = rows[1].key
+	model.restoreSelection()
+	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: 'h', Text: "h"}))
+	model = updated.(Model)
+	if model.replyTarget != selected.ID {
+		t.Fatalf("first keystroke did not pin %q: %q", selected.ID, model.replyTarget)
+	}
+
+	updated, _ = model.Update(tea.MouseClickMsg(tea.Mouse{X: 10, Y: dashboardListTop + 2, Button: tea.MouseLeft}))
 	model = updated.(Model)
 	if model.selected != rows[1].key || !strings.Contains(model.notice, "replying to") {
 		t.Fatalf("pinned click selected=%q notice=%q", model.selected, model.notice)

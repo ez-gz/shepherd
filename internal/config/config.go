@@ -88,9 +88,10 @@ func defaultBrief() BriefConfig {
 }
 
 // ComposerKeys controls the composer bindings whose target is chosen before
-// typing rather than at the moment of commit. Reply aims the composer at the
-// selected session while the composer is still empty; CycleRunner and CycleRoot
-// change what the next launch uses. Enter is the single commit key and is not
+// typing rather than at the moment of commit. Reply toggles an empty composer
+// between the default reply mode and the new-session composer (kept under the
+// "reply" JSON key for config compatibility); CycleRunner and CycleRoot change
+// what a new-session launch uses. Enter is the single commit key and is not
 // configurable, so the destination is always the one the composer displays.
 type ComposerKeys struct {
 	Reply       string `json:"reply"`
@@ -259,8 +260,8 @@ func (c Config) Command(backend shepherd.Backend) []string {
 	return append([]string(nil), c.Commands[string(backend)]...)
 }
 
-// ReplyKey returns the normalized key that aims the empty composer at the
-// selected live session.
+// ReplyKey returns the normalized key that toggles the empty composer between
+// reply mode and the new-session composer.
 func (c Config) ReplyKey() string {
 	return c.ComposerKeys.Reply
 }
@@ -333,7 +334,7 @@ func (keys optionalComposerKeysJSON) apply(target *ComposerKeys) error {
 	} {
 		if removed.value.set {
 			return fmt.Errorf("%s: removed; Enter now commits to whichever destination the composer shows. "+
-				"Delete this field, and use \"reply\" to choose the key that aims the composer at the selected session (default \"space\")", removed.name)
+				"Delete this field, and use \"reply\" to choose the key that toggles the empty composer between reply and new-session mode (default \"space\")", removed.name)
 		}
 	}
 	fallbacks := Default().ComposerKeys
@@ -639,7 +640,7 @@ var reservedComposerKeys = map[string]string{
 	"ctrl+g": "enter layout resize mode",
 	"ctrl+s": "open settings",
 	"ctrl+x": "stop a session's runtime, and then delete its record",
-	"esc":    "leave a reply, cancel an edit, or clear the composer",
+	"esc":    "discard a draft, leave new-session mode, cancel an edit, or reset selection",
 	"f1":     "open the help panel",
 	"f2":     "open settings",
 	"f3":     "re-read sessions, the preview, and the selected workstream",

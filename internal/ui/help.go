@@ -103,7 +103,7 @@ func (m Model) helpContentLines() []string {
 		{"Runtime", "The tmux pane currently associated with a session. It supplies live process observations and may be live, retained after exit, or unavailable."},
 		{"Root", "An explicitly registered directory route used as the working directory for a new launch. Several roots let one workstream span repositories."},
 		{"Runner", "The native program Shepherd launches: Codex, Claude, or a no-agent interactive shell. Codex and Claude commands may target compatible wrappers or variants."},
-		{"Composer", "The input bar at the bottom of the dashboard. Its prefix names the destination Enter commits to: a new session, or the live session it is aimed at."},
+		{"Composer", "The input bar at the bottom of the dashboard. Reply is the default mode: while empty it follows the selected live session, and the first character pins that target. Press " + helpKeyLabel(m.settings.ReplyKey()) + " on an empty composer to start a new session instead."},
 		{"Brief", m.briefGlossaryDescription()},
 		{"Ungrouped", "Durable sessions that currently have no workstream membership."},
 		{"Orphaned", "tmux panes carrying a Shepherd ID that is unknown to durable state. They remain outside workstreams until explicitly adopted."},
@@ -116,18 +116,18 @@ func (m Model) helpContentLines() []string {
 		key         string
 		description string
 	}{
-		{"Enter · text", "Commit the draft to the destination named in the composer prefix: a new session, or the session being replied to."},
-		{helpKeyLabel(m.settings.ReplyKey()) + " · empty", "Aim the composer at the selected live session and hold the selection there. Its row then shows this newest Shepherd-routed message. The pin covers that one message: once it sends, the composer returns to composing a new session, so press this again to follow up."},
-		{helpKeyLabel(m.settings.CycleRunnerKey()), "Cycle Codex, Claude, and no-agent for the next launch, with or without composer text."},
-		{helpKeyLabel(m.settings.CycleRootKey()), "Cycle the registered roots of the selected workstream, with or without composer text."},
-		{"↑ / ↓", "Select a workstream or session; in a multiline composer, move between its logical lines instead. The selection is held while a reply or a rename owns the composer, so the preview pane keeps showing what is being answered."},
+		{"Enter · text", "Commit the draft to the destination named in the composer prefix: reply to the pinned live session, or start a new session when in new-session mode. Reply mode never spawns a new session."},
+		{helpKeyLabel(m.settings.ReplyKey()) + " · empty", "Switch to the new-session composer (or press again while empty to return to reply mode). Once text is typed, it is ordinary text."},
+		{helpKeyLabel(m.settings.CycleRunnerKey()), "In new-session mode, cycle Codex, Claude, and no-agent for the next launch, with or without composer text."},
+		{helpKeyLabel(m.settings.CycleRootKey()), "In new-session mode, cycle the registered roots of the selected workstream, with or without composer text."},
+		{"↑ / ↓", "Select a workstream or session; in a multiline composer, move between its logical lines instead. Navigation stays free while the reply draft is empty, locks once you start typing a reply (clearing back to empty unlocks it), and stays free in new-session mode."},
 		{"Option-↑ / Option-↓", "Jump to the previous or next workstream, passing over the sessions between. From inside a workstream the first press up lands on its own header. Both keep working while a multiline draft owns ↑ and ↓."},
 		{"PgUp / PgDn", "Move through the dashboard list one viewport at a time."},
 		{"Mouse click", "Select a workstream or session without attaching or acting on it. Click a workstream's disclosure triangle to collapse or expand it."},
 		{"Mouse wheel", "Move the dashboard list, settings, or help viewport. A pointer gesture disarms lifecycle and archive confirmations."},
 		{"← / → · empty", "Collapse or expand the selected workstream."},
 		{"← / → · text", "Move the composer cursor."},
-		{"Enter · empty", "Collapse a workstream, or attach to an available session runtime. Inactive while replying, so it cannot attach to a row other than the pinned target."},
+		{"Enter · empty", "Collapse a workstream, or attach to an available session runtime."},
 		{"Shift-Enter / Ctrl-J", "Insert a composer newline. Both are reserved, like every other key on this page, so a composer binding cannot take one away."},
 		{"Option-← / Option-→", "Move one word; Option-Delete removes the previous word."},
 		{"Command-← / Command-→", "Move to the start or end of the logical line; Command-↑ / Command-↓ jumps across the whole draft."},
@@ -139,14 +139,14 @@ func (m Model) helpContentLines() []string {
 		{"F3", "Re-read everything: sessions, the terminal preview, and the selected workstream's notes and files."},
 		{"Ctrl-S / F2", "Open settings."},
 		{"F1 / ?", "Open this help panel."},
-		{"Esc", "Leave a reply and discard its draft; otherwise clear composer text; otherwise release a move mark; otherwise select Ungrouped. Esc never quits."},
+		{"Esc", "Cancel an organize edit (returning to reply mode); discard a reply draft and release its pin (staying in reply mode); clear a new-session draft, or return an empty new-session composer to reply mode; otherwise release a move mark; otherwise select Ungrouped. Esc never quits."},
 		{"Ctrl-C", "Quit the dashboard immediately without stopping runtimes."},
 	}
 	for _, binding := range composerBindings {
 		lines = appendHelpBinding(lines, m.width, binding.key, binding.description)
 	}
 	lines = appendHelpParagraph(lines, m.width,
-		"The composer picks its destination before you type, not when you commit. An empty composer starts a new session; pressing the reply key aims it at the selected live session and pins that target. Either way the prefix names the destination and Enter sends there, so the commit key never depends on remembering which one you meant.")
+		"The composer picks its destination before you type, not when you commit. Reply is the default mode: while the draft is empty its prefix follows the selected live session, and the first character pins that session and locks navigation until the draft is sent, cleared back to empty, or discarded with Esc. Press "+helpKeyLabel(m.settings.ReplyKey())+" on an empty composer to switch to the new-session composer; press "+helpKeyLabel(m.settings.ReplyKey())+" or Esc while empty to return. Reply mode never falls through to spawning a new session.")
 	lines = appendHelpParagraph(lines, m.width,
 		"The macOS terminal decides which modifier chords reach Shepherd. Enhanced Option/Command events and common Alt, Home/End, and Ctrl-key fallbacks are supported; use Ctrl-J when Shift-Enter is reported as ordinary Enter.")
 
