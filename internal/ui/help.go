@@ -120,7 +120,7 @@ func (m Model) helpContentLines() []string {
 		{helpKeyLabel(m.settings.ReplyKey()) + " · empty", "Aim the composer at the selected live session and hold the selection there. Its row then shows this newest Shepherd-routed message. The pin covers that one message: once it sends, the composer returns to composing a new session, so press this again to follow up."},
 		{helpKeyLabel(m.settings.CycleRunnerKey()), "Cycle Codex, Claude, and no-agent for the next launch, with or without composer text."},
 		{helpKeyLabel(m.settings.CycleRootKey()), "Cycle the registered roots of the selected workstream, with or without composer text."},
-		{"↑ / ↓", "Select a workstream or session; in a multiline composer, move between its logical lines instead. The selection is held while a reply or a rename owns the composer, so the pane below keeps showing what is being answered."},
+		{"↑ / ↓", "Select a workstream or session; in a multiline composer, move between its logical lines instead. The selection is held while a reply or a rename owns the composer, so the preview pane keeps showing what is being answered."},
 		{"Option-↑ / Option-↓", "Jump to the previous or next workstream, passing over the sessions between. From inside a workstream the first press up lands on its own header. Both keep working while a multiline draft owns ↑ and ↓."},
 		{"PgUp / PgDn", "Move through the dashboard list one viewport at a time."},
 		{"Mouse click", "Select a workstream or session without attaching or acting on it. Click a workstream's disclosure triangle to collapse or expand it."},
@@ -134,7 +134,7 @@ func (m Model) helpContentLines() []string {
 		{"Home / Ctrl-A", "Move to the start of the logical line; End / Ctrl-E moves to its end."},
 		{"Backspace / Ctrl-H", "Delete the previous character; Delete removes the next one."},
 		{"Ctrl-W / Ctrl-U", "Delete the previous word, or clear text back to the current line start."},
-		{"Ctrl-G", "Enter resize mode; Up grows the lower pane, Down shows more sessions, r restores automatic sizing, and Esc exits."},
+		{"Ctrl-G", "Enter resize mode; ← / → move the vertical split divider (Shift-←/→ or PgUp/PgDn faster), r restores automatic sizing, and Ctrl-G, Enter, or Esc exits. Narrow terminals fall back to a stacked layout resized with ↑ / ↓."},
 		{"Ctrl-X twice", "Stop an available runtime while keeping its durable session record. Once no pane remains, the same chord twice permanently deletes that record and membership."},
 		{"F3", "Re-read everything: sessions, the terminal preview, and the selected workstream's notes and files."},
 		{"Ctrl-S / F2", "Open settings."},
@@ -167,7 +167,7 @@ func (m Model) helpContentLines() []string {
 		{"Ctrl-O", "Edit the selected workstream's roots. The composer opens on the root Shift-Tab has selected; press Ctrl-O again to walk to the next one and then to an empty slot that adds."},
 		{"Ctrl-O · committing", "Enter saves the path shown. An empty draft removes that root and asks once more first; a workstream always keeps its last root."},
 		{archiveChordLabel + " · workstream", "Archive it, which takes it off the dashboard. The first press says what will happen and the second does it; every other key cancels. Archiving is organization rather than deletion or shutdown: no session record is removed and no runtime is stopped, so its sessions carry on running under Ungrouped. shepherd ws archive still does the same thing from the CLI."},
-		{"Lower pane", "A selected workstream shows its notes.md and a shallow artifact tree; a selected session shows its terminal preview instead. A session resolves to its parent workstream, so moving between them costs no extra read."},
+		{"Preview pane", "Sits to the right of the session list (or below it on narrow terminals). A selected workstream shows its notes.md and a shallow artifact tree; a selected session shows its terminal preview instead. A session resolves to its parent workstream, so moving between them costs no extra read."},
 	} {
 		lines = appendHelpBinding(lines, m.width, binding.key, binding.description)
 	}

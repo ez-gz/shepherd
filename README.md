@@ -140,7 +140,7 @@ key never depends on remembering which one you meant:
 | --- | --- |
 | Type a task or label, then `Enter` | Start the chosen Codex, Claude, or `no-agent` session |
 | `Space` with an empty composer | Aim the composer at the selected live session; the prefix becomes `↳ reply …` |
-| Type a message, then `Enter` | Send it to the pinned session. The selection is held there while you draft, so the pane below keeps showing the conversation you are answering. Once it lands, the composer returns to composing a new session — press `Space` again to follow up |
+| Type a message, then `Enter` | Send it to the pinned session. The selection is held there while you draft, so the preview pane keeps showing the conversation you are answering. Once it lands, the composer returns to composing a new session — press `Space` again to follow up |
 | `Esc` while replying | Return to composing a new session, discarding the draft with it so the next `Enter` cannot spawn a session from a follow-up |
 | `Shift-Enter` | Insert a newline; `Ctrl-J` is the fallback for terminals that cannot distinguish shifted Enter |
 | `Option-Left` / `Option-Right` | Move by word; `Option-Delete` deletes the previous word |
@@ -160,7 +160,7 @@ key never depends on remembering which one you meant:
 | `Option-Up` / `Option-Down` | Jump the selection to the previous or next workstream, passing over the sessions between |
 | Click a dashboard row | Select it without attaching or performing an organizing action; click its disclosure triangle to collapse or expand a workstream |
 | Wheel over the dashboard list, settings, or help | Move that viewport; mouse input never commits composer text or confirms a destructive action |
-| `Ctrl-G` | Enter resize mode; `Up` grows the lower pane, `Down` shows more sessions, `r` resets, and `Esc` exits |
+| `Ctrl-G` | Enter resize mode; `Left` / `Right` move the vertical divider (`Shift-Left`/`Shift-Right` or `PgUp`/`PgDn` faster), `r` resets, and `Ctrl-G`/`Enter`/`Esc` exits. Narrow terminals stack the panes and use `Up` / `Down` |
 | `Enter` on a workstream | Collapse or expand its sessions |
 | `Enter` on a session | Attach its native terminal; inactive while replying, so it cannot attach to a row other than the pinned target |
 | `Ctrl-\` or `Ctrl-b d` while attached | Detach back to Shepherd |
@@ -453,12 +453,15 @@ than bare letters. That is the whole reason a separate organizer view existed;
 folding the verbs into chords removed the view and the second set of keys with
 it.
 
-The read-only lower pane follows the selection: a workstream shows a bounded
-`notes.md` preview and a shallow tree of its artifact directory, and a session
-shows its terminal preview instead. A session resolves to its parent
-workstream, so moving between a group and its members costs no extra read.
-Press `Ctrl-G` to enter resize mode, then `Up` to grow the lower pane, `Down`
-to expose more sessions, or `r` to restore automatic sizing.
+The read-only preview pane sits to the right of the session list (or below it
+on narrow terminals under 100 columns) and follows the selection: a workstream
+shows a bounded `notes.md` preview and a shallow tree of its artifact directory,
+and a session shows its terminal preview instead. A session resolves to its
+parent workstream, so moving between a group and its members costs no extra
+read. Press `Ctrl-G` to enter resize mode, then `Left` / `Right`
+(`Shift-Left`/`Shift-Right` or `PgUp`/`PgDn` faster) to move the vertical
+divider, `Up` / `Down` when stacked on narrow terminals, or `r` to restore
+automatic sizing.
 Rendering context does not change domain state, inspect registered repository
 roots, or modify files. The preview is cached against the selected workstream,
 so it reads when the selection lands somewhere new and costs nothing while the

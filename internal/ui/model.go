@@ -195,6 +195,7 @@ type Model struct {
 	helpOffset     int
 	resizeMode     bool
 	detailAdjust   int
+	splitAdjust    int
 
 	// markedSession is the session Ctrl-T pinned for a move. Selecting a
 	// workstream and pressing Ctrl-T again completes it. Exactly one session is
@@ -1560,13 +1561,55 @@ func (m Model) View() tea.View {
 		view.WindowTitle = "shepherd · settings"
 		return view
 	}
-	sections := []string{m.renderHeader(), m.renderRule(), m.renderWorkstreams(), m.renderDetails(), m.renderComposer()}
+	sections := []string{m.renderHeader(), m.renderRule(), m.renderDashboardBody(), m.renderComposer()}
 	content := textStyle.MaxWidth(m.width).Render(strings.Join(sections, "\n"))
 	view := tea.NewView(clipPane(content, m.width, m.height))
 	view.AltScreen = true
 	view.MouseMode = tea.MouseModeCellMotion
 	view.WindowTitle = "shepherd · parallel agents"
 	return view
+}
+
+func (m Model) renderDashboardBody() string {
+	layout := m.dashboardLayout()
+	listLines := m.renderWorkstreamLines(layout.list.width, layout.list.height)
+	if !layout.split {
+		if layout.detail.height <= 0 {
+			return strings.Join(listLines, "\n")
+		}
+		detailLines := m.renderDetailLines(layout.detail.width, layout.detail.height)
+		return strings.Join(append(listLines, detailLines...), "\n")
+	}
+
+	detailLines := m.renderDetailLines(layout.detail.width, layout.detail.height)
+	divider := faintStyle.Render("│")
+	height := layout.list.height
+	rows := make([]string, height)
+	for index := 0; index < height; index++ {
+		left := ""
+		if index < len(listLines) {
+			left = listLines[index]
+		}
+		right := ""
+		if index < len(detailLines) {
+			right = detailLines[index]
+		}
+		// Clip and pad each pane independently so ANSI styles from one side
+		// cannot bleed across the vertical divider into the other.
+		rows[index] = fitPaneLine(left, layout.list.width) + divider + fitPaneLine(right, layout.detail.width)
+	}
+	return strings.Join(rows, "\n")
+}
+
+func fitPaneLine(value string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	clipped := truncateANSI(value, width)
+	if strings.ContainsRune(clipped, '\x1b') {
+		clipped += ansi.ResetStyle
+	}
+	return padANSI(clipped, width)
 }
 
 func (m Model) renderHeader() string {
@@ -1590,7 +1633,7 @@ func (m Model) renderHeader() string {
 	}
 	mode := "DASHBOARD"
 	if m.resizeMode {
-		mode += " · RESIZE"
+		mode += " · " + m.resizeHeaderLabel()
 	}
 	return m.renderModeHeader(mode, counts)
 }
@@ -1617,11 +1660,22 @@ func (m Model) renderRule() string {
 }
 
 func (m Model) renderWorkstreams() string {
-	height := m.listHeight()
+	layout := m.dashboardLayout()
+	return strings.Join(m.renderWorkstreamLines(layout.list.width, layout.list.height), "\n")
+}
+
+func (m Model) renderWorkstreamLines(width, height int) []string {
+	if height <= 0 {
+		return nil
+	}
 	rows := m.rows()
 	if len(rows) == 0 {
-		line := mutedStyle.Render("  No workstreams yet. Press Ctrl-N to create one.")
-		return line + strings.Repeat("\n", max(0, height-1))
+		lines := make([]string, height)
+		lines[0] = fitPaneLine(mutedStyle.Render("  No workstreams yet. Press Ctrl-N to create one."), width)
+		for index := 1; index < height; index++ {
+			lines[index] = ""
+		}
+		return lines
 	}
 	start := m.listViewportStart(rows)
 	end := min(len(rows), start+height)
@@ -1631,20 +1685,20 @@ func (m Model) renderWorkstreams() string {
 		selected := row.key == m.selected
 		switch row.kind {
 		case rowWorkstream, rowOrphanHeader:
-			lines = append(lines, m.renderWorkstreamRow(row, selected))
+			lines = append(lines, m.renderWorkstreamRow(row, selected, width))
 		case rowSession, rowOrphan:
 			if session, ok := m.session(row.sessionID); ok {
-				lines = append(lines, m.renderSessionRow(session, selected))
+				lines = append(lines, m.renderSessionRowAtWidth(session, selected, width))
 			}
 		}
 	}
 	for len(lines) < height {
 		lines = append(lines, "")
 	}
-	return strings.Join(lines, "\n")
+	return lines
 }
 
-func (m Model) renderWorkstreamRow(row listRow, selected bool) string {
+func (m Model) renderWorkstreamRow(row listRow, selected bool, width int) string {
 	name := "Ungrouped"
 	if row.kind == rowOrphanHeader {
 		name = "Orphaned tmux"
@@ -1685,12 +1739,14 @@ func (m Model) renderWorkstreamRow(row listRow, selected bool) string {
 	if activity != "" {
 		plain += "  " + activity
 	}
-	plain = padANSI(truncateANSI(plain, m.width), m.width)
+	plain = padANSI(truncateANSI(plain, width), width)
 	if selected {
 		return selectedStyle.Render(ansi.Strip(plain))
 	}
-	return marker + " " + faintStyle.Render(twist) + " " + lipgloss.NewStyle().Bold(true).Render(name) +
-		mutedStyle.Render(truncatePlain(strings.TrimPrefix(ansi.Strip(plain), marker+" "+twist+" "+name), max(0, m.width-lipgloss.Width(marker+" "+twist+" "+name))))
+	head := marker + " " + twist + " " + name
+	rendered := marker + " " + faintStyle.Render(twist) + " " + lipgloss.NewStyle().Bold(true).Render(name) +
+		mutedStyle.Render(truncatePlain(strings.TrimPrefix(ansi.Strip(plain), head), max(0, width-lipgloss.Width(head))))
+	return padANSI(truncateANSI(rendered, width), width)
 }
 
 const (
@@ -1699,11 +1755,15 @@ const (
 	// The root basename column is a fixed cost the summary pays for. Sixteen
 	// columns bought little that a basename needs and took the difference out
 	// of the one cell that carries content, so it is narrower here; the details
-	// pane below still shows the full path.
+	// pane still shows the full path.
 	rowRootWidth = 12
 )
 
 func (m Model) renderSessionRow(session control.Session, selected bool) string {
+	return m.renderSessionRowAtWidth(session, selected, m.listWidth())
+}
+
+func (m Model) renderSessionRowAtWidth(session control.Session, selected bool, width int) string {
 	icon, status := statusLabel(session)
 	iconStyle := mutedStyle
 	if session.Alive() {
@@ -1723,15 +1783,15 @@ func (m Model) renderSessionRow(session control.Session, selected bool) string {
 	if session.ID == m.markedSession {
 		mark, markStyle = "◆", noticeStyle
 	}
-	if m.width < sessionRowRichMinWidth {
+	if width < sessionRowRichMinWidth {
 		prefix := marker + " " + markStyle.Render(mark) + " " + iconStyle.Render(icon) + " "
-		if m.width >= sessionRowRunnerMinWidth {
+		if width >= sessionRowRunnerMinWidth {
 			prefix += padANSI(backendStyle(session.Backend).Render(string(session.Backend)), runnerWidth) + " "
 		}
 		prefix += padANSI(mutedStyle.Render(truncatePlain(status, 11)), 11) + " "
-		taskWidth := max(1, m.width-ansi.StringWidth(prefix))
+		taskWidth := max(1, width-ansi.StringWidth(prefix))
 		row := prefix + padPlain(m.sessionRowSummary(session, taskWidth), taskWidth)
-		row = padANSI(truncateANSI(row, m.width), m.width)
+		row = padANSI(truncateANSI(row, width), width)
 		if selected {
 			return selectedStyle.Render(ansi.Strip(row))
 		}
@@ -1744,11 +1804,11 @@ func (m Model) renderSessionRow(session control.Session, selected bool) string {
 	// more rendered "23h59" instead of "23h59m".
 	fixedWidth := 44
 	path := ""
-	if m.width >= 96 {
+	if width >= 96 {
 		path = truncatePlain(format.OneLine(filepath.Base(session.Root)), rowRootWidth)
 		fixedWidth += rowRootWidth + 2
 	}
-	taskWidth := max(1, m.width-fixedWidth)
+	taskWidth := max(1, width-fixedWidth)
 	task := m.sessionRowSummary(session, taskWidth)
 	row := marker + " " + markStyle.Render(mark) + " " + iconStyle.Render(icon) + " " +
 		padANSI(backendStyle(session.Backend).Render(string(session.Backend)), runnerWidth) + " " +
@@ -1759,7 +1819,7 @@ func (m Model) renderSessionRow(session control.Session, selected bool) string {
 		row += "  " + padANSI(mutedStyle.Render(path), rowRootWidth)
 	}
 	row += "  " + padANSI(mutedStyle.Render(format.Duration(session.RuntimeDuration(time.Now()))), 7)
-	row = padANSI(truncateANSI(row, m.width), m.width)
+	row = padANSI(truncateANSI(row, width), width)
 	if selected {
 		return selectedStyle.Render(ansi.Strip(row))
 	}
@@ -1767,43 +1827,52 @@ func (m Model) renderSessionRow(session control.Session, selected bool) string {
 }
 
 func (m Model) renderDetails() string {
-	height := m.detailHeight()
-	if height <= 0 {
-		return ""
+	layout := m.dashboardLayout()
+	return strings.Join(m.renderDetailLines(layout.detail.width, layout.detail.height), "\n")
+}
+
+func (m Model) renderDetailLines(width, height int) []string {
+	if height <= 0 || width <= 0 {
+		return nil
+	}
+	empty := func() []string {
+		lines := make([]string, height)
+		return lines
 	}
 	row, ok := m.selectedRow()
 	if !ok {
-		return strings.Repeat("\n", height)
+		return empty()
 	}
 	if row.kind == rowWorkstream || row.kind == rowOrphanHeader {
-		return m.renderWorkstreamDetails(row, height)
+		return m.renderWorkstreamDetailLines(row, width, height)
 	}
 	selected, ok := m.session(row.sessionID)
 	if !ok {
-		return strings.Repeat("\n", height)
+		return empty()
 	}
-	width := max(10, m.width-2)
+	contentWidth := max(1, width-2)
+	metaWidth := max(1, width-8)
 	statusIcon, status := statusLabel(selected)
 	header := " " + backendStyle(selected.Backend).Render(string(selected.Backend)) +
 		"  " + selectedKeyHint.Render(format.ShortID(selected.ID)) + "  " + statusIcon + " " + status +
 		"  " + mutedStyle.Render(format.Duration(selected.RuntimeDuration(time.Now())))
-	lines := []string{truncateANSI(header, m.width)}
+	lines := []string{truncateANSI(header, width)}
 	if len(lines) < height {
-		lines = append(lines, mutedStyle.Render(" title ")+truncatePlain(m.sessionDisplayTitle(selected), max(8, width-7)))
+		lines = append(lines, mutedStyle.Render(" title ")+truncatePlain(m.sessionDisplayTitle(selected), metaWidth))
 	}
 	if detail := m.sessionSecondaryDetail(selected); detail != "" && len(lines) < height {
-		lines = append(lines, mutedStyle.Render("       ")+truncatePlain(detail, max(8, width-7)))
+		lines = append(lines, mutedStyle.Render("       ")+truncatePlain(detail, metaWidth))
 	}
 	if strings.TrimSpace(selected.Record.Title) != "" && strings.TrimSpace(selected.LastUserMessage) != "" && len(lines) < height {
 		initial := "initial task · " + format.OneLine(selected.Prompt)
-		lines = append(lines, mutedStyle.Render("       ")+truncatePlain(initial, max(8, width-7)))
+		lines = append(lines, mutedStyle.Render("       ")+truncatePlain(initial, metaWidth))
 	}
 	if len(lines) < height {
 		path := selected.Root
 		if selected.Runtime != nil && selected.Runtime.CurrentPath != "" {
 			path = selected.Runtime.CurrentPath
 		}
-		lines = append(lines, mutedStyle.Render(" cwd   ")+truncatePlain(format.OneLine(format.CompactPath(path)), max(8, width-7)))
+		lines = append(lines, mutedStyle.Render(" cwd   ")+truncatePlain(format.OneLine(format.CompactPath(path)), metaWidth))
 	}
 	if len(lines) < height {
 		container := m.workstreamName(selected.WorkstreamID)
@@ -1813,10 +1882,10 @@ func (m Model) renderDetails() string {
 		} else if selected.Runtime != nil && !selected.Runtime.LastActivityAt.IsZero() {
 			state += " · terminal activity " + format.RelativeTime(selected.Runtime.LastActivityAt, time.Now())
 		}
-		lines = append(lines, mutedStyle.Render(" state ")+truncatePlain(state, max(8, width-7)))
+		lines = append(lines, mutedStyle.Render(" state ")+truncatePlain(state, metaWidth))
 	}
 	if len(lines) < height {
-		lines = append(lines, faintStyle.Render(" "+strings.Repeat("─", max(1, m.width-2))))
+		lines = append(lines, faintStyle.Render(" "+strings.Repeat("─", contentWidth)))
 	}
 	outputRoom := height - len(lines)
 	if outputRoom > 0 {
@@ -1826,7 +1895,7 @@ func (m Model) renderDetails() string {
 		} else if m.previewID != selected.ID {
 			preview = "loading terminal preview…"
 		}
-		previewLines := wrapLines(format.Sanitize(preview), width)
+		previewLines := wrapLines(format.Sanitize(preview), contentWidth)
 		if len(previewLines) == 0 {
 			previewLines = []string{"terminal preview is empty"}
 		}
@@ -1834,16 +1903,19 @@ func (m Model) renderDetails() string {
 			previewLines = previewLines[len(previewLines)-outputRoom:]
 		}
 		for _, line := range previewLines {
-			lines = append(lines, " "+truncatePlain(line, width))
+			lines = append(lines, " "+truncatePlain(line, contentWidth))
 		}
 	}
 	for len(lines) < height {
 		lines = append(lines, "")
 	}
-	return strings.Join(lines[:min(len(lines), height)], "\n")
+	for index := range lines {
+		lines[index] = truncateANSI(lines[index], width)
+	}
+	return lines[:height]
 }
 
-func (m Model) renderWorkstreamDetails(row listRow, height int) string {
+func (m Model) renderWorkstreamDetailLines(row listRow, width, height int) []string {
 	name := "Ungrouped"
 	description := "Durable sessions without a workstream."
 	if row.kind == rowOrphanHeader {
@@ -1866,21 +1938,24 @@ func (m Model) renderWorkstreamDetails(row listRow, height int) string {
 	}
 	lines := []string{" " + lipgloss.NewStyle().Bold(true).Render(name) + mutedStyle.Render(fmt.Sprintf("  %d live · %d total", live, len(sessions)))}
 	if height > 1 {
-		lines = append(lines, mutedStyle.Render(" about ")+truncatePlain(description, max(1, m.width-8)))
+		lines = append(lines, mutedStyle.Render(" about ")+truncatePlain(description, max(1, width-8)))
 	}
 	if height > 2 {
-		lines = append(lines, mutedStyle.Render(" root  ")+truncatePlain(format.CompactPath(m.launchRoot()), max(1, m.width-8)))
+		lines = append(lines, mutedStyle.Render(" root  ")+truncatePlain(format.CompactPath(m.launchRoot()), max(1, width-8)))
 	}
 	// The remaining rows are the workstream's own notes and files, which is the
 	// context a workstream row has to offer in the slot a session row fills with
 	// its terminal preview.
 	if item, ok := m.selectedWorkstreamContext(); ok && height > len(lines) {
-		lines = append(lines, m.renderWorkstreamArtifacts(item, height-len(lines))...)
+		lines = append(lines, m.renderWorkstreamArtifacts(item, width, height-len(lines))...)
 	}
 	for len(lines) < height {
 		lines = append(lines, "")
 	}
-	return strings.Join(lines[:height], "\n")
+	for index := range lines {
+		lines[index] = truncateANSI(lines[index], width)
+	}
+	return lines[:height]
 }
 
 func (m Model) renderComposer() string {
@@ -1902,7 +1977,7 @@ func (m Model) renderComposer() string {
 		help = "Enter saves · Esc cancels"
 	}
 	if m.resizeMode {
-		help = "RESIZE · ↑ bigger snapshot · ↓ more sessions · PgUp/PgDn faster · r reset · Ctrl-G/Esc done"
+		help = m.resizeFooterHint()
 	}
 	message := help
 	style := mutedStyle

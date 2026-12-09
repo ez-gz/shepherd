@@ -3,11 +3,7 @@ package ui
 import tea "charm.land/bubbletea/v2"
 
 const (
-	// The dashboard list follows the one-line header and rule. Keeping the
-	// coordinate in one place makes rendering and hit testing share the same
-	// layout instead of growing parallel magic numbers.
-	dashboardListTop = 2
-	mouseWheelStep   = 3
+	mouseWheelStep = 3
 )
 
 // handleMouse gives the dashboard a deliberately small pointer contract. A
@@ -57,7 +53,7 @@ func (m Model) handleMouseWheel(mouse tea.Mouse) (tea.Model, tea.Cmd) {
 		m.clampSettingsOffset()
 		return m, nil
 	}
-	if m.busy || !m.dashboardListContains(mouse.Y) {
+	if m.busy || !m.dashboardListContains(mouse.X, mouse.Y) {
 		return m, nil
 	}
 	m.resizeMode = false
@@ -72,7 +68,7 @@ func (m Model) handleMouseClick(mouse tea.Mouse) (tea.Model, tea.Cmd) {
 	if m.overlay == overlayHelp || m.screen == screenSettings || m.busy {
 		return m, nil
 	}
-	index, row, ok := m.listRowAt(mouse.Y)
+	index, row, ok := m.listRowAt(mouse.X, mouse.Y)
 	if !ok {
 		return m, nil
 	}
@@ -85,40 +81,30 @@ func (m Model) handleMouseClick(mouse tea.Mouse) (tea.Model, tea.Cmd) {
 	updated, cmd := m.moveSelection(index - m.cursor)
 	m = updated.(Model)
 
-	// Workstream rows draw their disclosure triangle in column two. Only that
-	// small target toggles the group; clicking the rest of a row merely selects
-	// it, and no click ever inherits Enter's attach behavior.
-	if mouse.X == 2 && (row.kind == rowWorkstream || row.kind == rowOrphanHeader) {
+	// Workstream rows draw their disclosure triangle two columns inside the list
+	// pane. Only that small target toggles the group; clicking the rest of a row
+	// merely selects it, and no click ever inherits Enter's attach behavior.
+	list := m.dashboardLayout().list
+	if mouse.X == list.x+2 && (row.kind == rowWorkstream || row.kind == rowOrphanHeader) {
 		m.collapsed[row.key] = !m.collapsed[row.key]
 		m.restoreSelection()
 	}
 	return m, cmd
 }
 
-func (m Model) dashboardListContains(y int) bool {
-	return y >= dashboardListTop && y < dashboardListTop+m.listHeight()
+func (m Model) dashboardListContains(x, y int) bool {
+	return m.dashboardLayout().list.contains(x, y)
 }
 
-func (m Model) listRowAt(y int) (int, listRow, bool) {
-	if !m.dashboardListContains(y) {
+func (m Model) listRowAt(x, y int) (int, listRow, bool) {
+	list := m.dashboardLayout().list
+	if !list.contains(x, y) {
 		return 0, listRow{}, false
 	}
 	rows := m.rows()
-	index := m.listViewportStart(rows) + y - dashboardListTop
+	index := m.listViewportStart(rows) + (y - list.y)
 	if index < 0 || index >= len(rows) {
 		return 0, listRow{}, false
 	}
 	return index, rows[index], true
-}
-
-func (m Model) listViewportStart(rows []listRow) int {
-	height := m.listHeight()
-	start := 0
-	if m.cursor >= height {
-		start = m.cursor - height + 1
-	}
-	if start+height > len(rows) {
-		start = max(0, len(rows)-height)
-	}
-	return start
 }

@@ -225,19 +225,25 @@ func TestWideRowsStayInsideThePane(t *testing.T) {
 	session.Record.Title = strings.Repeat("a very long title ", 12)
 
 	for _, width := range []int{40, sessionRowRunnerMinWidth, sessionRowRichMinWidth, 80, 120} {
-		model.width = width
 		for _, selected := range []bool{false, true} {
 			for _, marked := range []bool{false, true} {
 				model.markedSession = ""
 				if marked {
 					model.markedSession = session.ID
 				}
-				row := model.renderSessionRow(session, selected)
+				row := model.renderSessionRowAtWidth(session, selected, width)
 				if got := ansi.StringWidth(row); got != width {
 					t.Errorf("row width = %d, want %d (selected=%v, marked=%v): %q",
 						got, width, selected, marked, ansi.Strip(row))
 				}
 			}
+		}
+	}
+	for _, terminalWidth := range []int{40, 80, splitLayoutMinWidth, 120, 200} {
+		model.width = terminalWidth
+		row := model.renderSessionRow(session, true)
+		if got, want := ansi.StringWidth(row), model.listWidth(); got != want {
+			t.Errorf("terminal %d rendered session row width %d, want pane width %d", terminalWidth, got, want)
 		}
 	}
 }
@@ -278,7 +284,7 @@ func TestSelectedRowHasExplicitMarkerAndContinuousWidth(t *testing.T) {
 
 func TestSessionViewsRenderTitleBeforeLatestMessageSentThroughShepherd(t *testing.T) {
 	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
-	model.width, model.height = 160, 30
+	model.width, model.height = 220, 30
 	session := testDurableSession("018f0000-0000-4000-8000-000000000005", "", shepherd.BackendCodex, "initial task", "/tmp", time.Now())
 	session.Record.Title = "release linux build"
 	session.LastUserMessage = "most recent follow-up"
@@ -858,7 +864,61 @@ func TestShiftArrowsReorderSessionWithinNamedWorkstream(t *testing.T) {
 
 func TestResizeModeAdjustsTheDashboardSplit(t *testing.T) {
 	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
-	model.width, model.height = 100, 30
+	model.width, model.height = 120, 30
+	container := testWorkstream("018f0000-0000-4000-8000-000000000063", "Core", []string{"/tmp"}, time.Now())
+	session := testDurableSession("018f0000-0000-4000-8000-00000000006a", container.ID, shepherd.BackendCodex, "work", "/tmp", time.Now())
+	model.snapshot.Workstreams = []workstream.Workstream{container}
+	model.snapshot.Sessions = []control.Session{session}
+	model.setSnapshot(model.snapshot)
+	model.selected = workstreamRowKey(container.ID)
+	model.restoreSelection()
+	selected := model.selected
+	baseList, baseDetail := model.listWidth(), model.detailWidth()
+
+	updated, _ := model.Update(tea.KeyPressMsg(tea.Key{Code: 'g', Mod: tea.ModCtrl}))
+	model = updated.(Model)
+	header := ansi.Strip(model.renderHeader())
+	if !model.resizeMode || !strings.Contains(header, "RESIZE ←/→") {
+		t.Fatalf("Ctrl-G header = %q, resizeMode = %v; want RESIZE ←/→", header, model.resizeMode)
+	}
+	if footer := ansi.Strip(model.renderComposer()); !strings.Contains(footer, "← wider preview") {
+		t.Fatalf("split resize footer missing horizontal hint: %q", footer)
+	}
+
+	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyLeft}))
+	model = updated.(Model)
+	if model.listWidth() != baseList-splitResizeStep || model.detailWidth() != baseDetail+splitResizeStep {
+		t.Fatalf("split resize left = list %d detail %d, want %d/%d",
+			model.listWidth(), model.detailWidth(), baseList-splitResizeStep, baseDetail+splitResizeStep)
+	}
+	if model.selected != selected || model.inputValue() != "" {
+		t.Fatal("dashboard resize mutated selection or composer")
+	}
+
+	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyRight, Mod: tea.ModShift}))
+	model = updated.(Model)
+	if got, want := model.listWidth(), baseList-splitResizeStep+splitResizeFastStep; got != want {
+		t.Fatalf("Shift-Right list width = %d, want %d", got, want)
+	}
+
+	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: 'r', Text: "r"}))
+	model = updated.(Model)
+	if model.listWidth() != baseList || model.detailWidth() != baseDetail {
+		t.Fatal("resize reset did not restore automatic 50/50 split")
+	}
+
+	// Up/Down are non-layout keys in side-by-side mode, so they exit resize
+	// mode and keep their normal navigation meaning.
+	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyDown}))
+	model = updated.(Model)
+	if model.resizeMode || model.selected == selected {
+		t.Fatalf("Down in split resize mode = resizeMode %v selected %q", model.resizeMode, model.selected)
+	}
+}
+
+func TestResizeModeFallsBackToStackedOnNarrowTerminals(t *testing.T) {
+	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
+	model.width, model.height = 80, 30
 	container := testWorkstream("018f0000-0000-4000-8000-000000000063", "Core", []string{"/tmp"}, time.Now())
 	model.snapshot.Workstreams = []workstream.Workstream{container}
 	model.setSnapshot(model.snapshot)
@@ -869,21 +929,25 @@ func TestResizeModeAdjustsTheDashboardSplit(t *testing.T) {
 
 	updated, _ := model.Update(tea.KeyPressMsg(tea.Key{Code: 'g', Mod: tea.ModCtrl}))
 	model = updated.(Model)
-	if !model.resizeMode || !strings.Contains(ansi.Strip(model.renderHeader()), "RESIZE") {
-		t.Fatal("Ctrl-G did not enter visible dashboard resize mode")
+	header := ansi.Strip(model.renderHeader())
+	if !model.resizeMode || !strings.Contains(header, "RESIZE ↑/↓") {
+		t.Fatalf("Ctrl-G narrow header = %q, resizeMode = %v; want RESIZE ↑/↓", header, model.resizeMode)
+	}
+	if footer := ansi.Strip(model.renderComposer()); !strings.Contains(footer, "↑ bigger preview") {
+		t.Fatalf("stacked resize footer missing vertical hint: %q", footer)
 	}
 	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyUp}))
 	model = updated.(Model)
 	if model.detailHeight() != baseDetails+1 || model.listHeight() != baseList-1 {
-		t.Fatalf("dashboard resize = details %d list %d, want %d/%d", model.detailHeight(), model.listHeight(), baseDetails+1, baseList-1)
+		t.Fatalf("stacked resize = details %d list %d, want %d/%d", model.detailHeight(), model.listHeight(), baseDetails+1, baseList-1)
 	}
 	if model.selected != selected || model.inputValue() != "" {
-		t.Fatal("dashboard resize mutated selection or composer")
+		t.Fatal("stacked resize mutated selection or composer")
 	}
 	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: 'r', Text: "r"}))
 	model = updated.(Model)
 	if model.detailHeight() != baseDetails || model.listHeight() != baseList {
-		t.Fatal("resize reset did not restore automatic dashboard sizing")
+		t.Fatal("resize reset did not restore automatic stacked sizing")
 	}
 	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEscape}))
 	model = updated.(Model)
@@ -893,7 +957,7 @@ func TestResizeModeAdjustsTheDashboardSplit(t *testing.T) {
 }
 
 func TestResizeModeClampsSafelyAcrossTerminalAndComposerSizes(t *testing.T) {
-	for _, size := range []struct{ width, height int }{{20, 8}, {80, 24}, {120, 50}} {
+	for _, size := range []struct{ width, height int }{{20, 8}, {80, 24}} {
 		model, _ := newTestModel("/tmp", shepherd.BackendCodex)
 		model.width, model.height = size.width, size.height
 		model.resizeMode = true
@@ -901,13 +965,32 @@ func TestResizeModeClampsSafelyAcrossTerminalAndComposerSizes(t *testing.T) {
 			model.resizeLowerPane(1)
 		}
 		if model.detailHeight() < 0 || model.listHeight() < 2 {
-			t.Fatalf("grown dashboard split at %dx%d = list %d detail %d", size.width, size.height, model.listHeight(), model.detailHeight())
+			t.Fatalf("grown stacked split at %dx%d = list %d detail %d", size.width, size.height, model.listHeight(), model.detailHeight())
 		}
 		for range 200 {
 			model.resizeLowerPane(-1)
 		}
 		if model.detailHeight() != 0 {
-			t.Fatalf("shrunk dashboard detail at %dx%d = %d, want 0", size.width, size.height, model.detailHeight())
+			t.Fatalf("shrunk stacked detail at %dx%d = %d, want 0", size.width, size.height, model.detailHeight())
+		}
+		model.insertText("one\ntwo\nthree\nfour\nfive")
+		assertViewFits(t, model.View().Content, size.width, size.height)
+	}
+	for _, size := range []struct{ width, height int }{{splitLayoutMinWidth, 24}, {120, 50}, {200, 30}} {
+		model, _ := newTestModel("/tmp", shepherd.BackendCodex)
+		model.width, model.height = size.width, size.height
+		model.resizeMode = true
+		for range 200 {
+			model.resizeSplit(splitResizeStep)
+		}
+		if model.detailWidth() < splitMinDetailWidth || model.listWidth()+splitDividerWidth+model.detailWidth() != size.width {
+			t.Fatalf("grown split at %dx%d = list %d detail %d", size.width, size.height, model.listWidth(), model.detailWidth())
+		}
+		for range 200 {
+			model.resizeSplit(-splitResizeStep)
+		}
+		if model.listWidth() < splitMinListWidth || model.listWidth()+splitDividerWidth+model.detailWidth() != size.width {
+			t.Fatalf("shrunk split at %dx%d = list %d detail %d", size.width, size.height, model.listWidth(), model.detailWidth())
 		}
 		model.insertText("one\ntwo\nthree\nfour\nfive")
 		assertViewFits(t, model.View().Content, size.width, size.height)
@@ -916,7 +999,7 @@ func TestResizeModeClampsSafelyAcrossTerminalAndComposerSizes(t *testing.T) {
 
 func TestResizeUsesVisibleHeightAfterTerminalShrinks(t *testing.T) {
 	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
-	model.width, model.height = 100, 50
+	model.width, model.height = 80, 50
 	for range 100 {
 		model.resizeLowerPane(1)
 	}
@@ -924,13 +1007,27 @@ func TestResizeUsesVisibleHeightAfterTerminalShrinks(t *testing.T) {
 	before := model.detailHeight()
 	model.resizeLowerPane(-1)
 	if got, want := model.detailHeight(), max(0, before-1); got != want {
-		t.Fatalf("dashboard resize after terminal shrink = %d, want %d", got, want)
+		t.Fatalf("stacked resize after terminal shrink = %d, want %d", got, want)
+	}
+}
+
+func TestSplitResizeUsesVisibleWidthAfterTerminalShrinks(t *testing.T) {
+	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
+	model.width, model.height = 200, 30
+	for range 200 {
+		model.resizeSplit(splitResizeStep)
+	}
+	model.width = 120
+	before := model.listWidth()
+	model.resizeSplit(-splitResizeStep)
+	if got, want := model.listWidth(), before-splitResizeStep; got != want {
+		t.Fatalf("split resize after terminal shrink = %d, want %d", got, want)
 	}
 }
 
 func TestResizeUsesVisibleHeightAfterComposerExpands(t *testing.T) {
 	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
-	model.width, model.height = 100, 30
+	model.width, model.height = 80, 30
 	for range 100 {
 		model.resizeLowerPane(1)
 	}
@@ -938,8 +1035,156 @@ func TestResizeUsesVisibleHeightAfterComposerExpands(t *testing.T) {
 	before := model.detailHeight()
 	model.resizeLowerPane(-1)
 	if got, want := model.detailHeight(), max(0, before-1); got != want {
-		t.Fatalf("dashboard resize after composer growth = %d, want %d", got, want)
+		t.Fatalf("stacked resize after composer growth = %d, want %d", got, want)
 	}
+}
+
+func TestSplitLayoutRendersListBesidePreviewWithDivider(t *testing.T) {
+	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
+	model.width, model.height = 120, 24
+	now := time.Now()
+	container := testWorkstream("018f0000-0000-4000-8000-00000000006b", "SplitWS", []string{"/tmp/project"}, now)
+	session := testDurableSession("018f0000-0000-4000-8000-00000000006c", container.ID, shepherd.BackendClaude, "Build vertical split", "/tmp/project", now)
+	model.setSnapshot(control.Snapshot{Workstreams: []workstream.Workstream{container}, Sessions: []control.Session{session}})
+	model.selected = sessionRowKey(session)
+	model.restoreSelection()
+	model.previewID = session.ID
+	model.preview = "preview-sentinel-line"
+
+	layout := model.dashboardLayout()
+	if !layout.split {
+		t.Fatal("120-column dashboard did not use split layout")
+	}
+	if layout.list.height != layout.detail.height || layout.list.height != model.dashboardAvailableHeight() {
+		t.Fatalf("split heights = list %d detail %d available %d", layout.list.height, layout.detail.height, model.dashboardAvailableHeight())
+	}
+	if diff := layout.list.width - layout.detail.width; diff < -1 || diff > 1 {
+		t.Fatalf("default split is not ~50/50: list %d detail %d", layout.list.width, layout.detail.width)
+	}
+
+	view := model.View().Content
+	assertViewFits(t, view, model.width, model.height)
+	lines := strings.Split(view, "\n")
+	bodyLines := lines[dashboardListTop : dashboardListTop+layout.list.height]
+	foundList, foundPreview := false, false
+	for index, raw := range bodyLines {
+		plain := ansi.Strip(raw)
+		if got := ansi.StringWidth(raw); got != model.width {
+			t.Fatalf("body line %d width = %d, want %d: %q", index, got, model.width, plain)
+		}
+		left := ansi.Cut(plain, 0, layout.divider)
+		divider := ansi.Cut(plain, layout.divider, layout.divider+1)
+		right := ansi.Cut(plain, layout.divider+1, model.width)
+		if divider != "│" {
+			t.Fatalf("body line %d missing vertical divider at col %d: %q", index, layout.divider, plain)
+		}
+		if strings.Contains(left, "SplitWS") {
+			foundList = true
+		}
+		if strings.Contains(right, "preview-sentinel-line") {
+			foundPreview = true
+		}
+	}
+	if !foundList || !foundPreview {
+		t.Fatalf("split body missing left=%v or right=%v:\n%s", foundList, foundPreview, ansi.Strip(view))
+	}
+}
+
+func TestLayoutThresholdSwitchesBetweenStackedAndSplit(t *testing.T) {
+	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
+	model.height = 24
+
+	model.width = splitLayoutMinWidth - 1
+	narrow := model.dashboardLayout()
+	if narrow.split || narrow.divider != -1 || narrow.detail.y != narrow.list.y+narrow.list.height {
+		t.Fatalf("width %d layout = %+v, want stacked", model.width, narrow)
+	}
+
+	model.width = splitLayoutMinWidth
+	wide := model.dashboardLayout()
+	if !wide.split || wide.divider != wide.list.width || wide.detail.y != wide.list.y {
+		t.Fatalf("width %d layout = %+v, want split", model.width, wide)
+	}
+}
+
+func TestSplitLayoutClipsANSIStylesAcrossDivider(t *testing.T) {
+	left := fitPaneLine("\x1b[41m"+strings.Repeat("styled ", 20), 25)
+	if got := ansi.StringWidth(left); got != 25 {
+		t.Fatalf("clipped width = %d, want 25", got)
+	}
+	if !strings.HasSuffix(left, ansi.ResetStyle) {
+		t.Fatalf("clipped ANSI line did not close its escape sequence: %q", left)
+	}
+
+	short := fitPaneLine("\x1b[41mhi", 10)
+	if got := ansi.StringWidth(short); got != 10 {
+		t.Fatalf("padded ANSI width = %d, want 10", got)
+	}
+	resetAt := strings.Index(short, ansi.ResetStyle)
+	if resetAt < 0 || !strings.HasSuffix(short, strings.Repeat(" ", 8)) {
+		t.Fatalf("unclosed ANSI sequence bled into trailing padding: %q", short)
+	}
+}
+
+func TestSplitLayoutPgDownStepsByFullListHeight(t *testing.T) {
+	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
+	model.width, model.height = 120, 24
+	now := time.Now()
+	container := testWorkstream("018f0000-0000-4000-8000-00000000006d", "Long", []string{"/tmp"}, now)
+	model.snapshot.Workstreams = []workstream.Workstream{container}
+	for index := 0; index < 30; index++ {
+		id := "session-pg-" + string(rune('a'+index%26)) + string(rune('0'+index/26))
+		model.snapshot.Sessions = append(model.snapshot.Sessions, testDurableSession(id, container.ID, shepherd.BackendCodex, "task", "/tmp", now))
+	}
+	model.setSnapshot(model.snapshot)
+	model.selected = workstreamRowKey(container.ID)
+	model.restoreSelection()
+
+	expectedStep := model.listHeight() - 1
+	if expectedStep <= model.defaultListHeight() {
+		t.Fatalf("split list step %d did not grow beyond stacked default %d", expectedStep, model.defaultListHeight())
+	}
+	updated, _ := model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyPgDown}))
+	model = updated.(Model)
+	if model.cursor != expectedStep {
+		t.Fatalf("PgDown cursor = %d, want %d", model.cursor, expectedStep)
+	}
+}
+
+func TestSplitLayoutWrapsDetailsAndWorkstreamRowsToPaneWidth(t *testing.T) {
+	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
+	model.width, model.height = 100, 24
+	now := time.Now()
+	container := testWorkstream("018f0000-0000-4000-8000-00000000006e", strings.Repeat("LongWorkstreamName", 5), []string{"/tmp"}, now)
+	session := testDurableSession("018f0000-0000-4000-8000-00000000006f", container.ID, shepherd.BackendCodex, "task", "/tmp", now)
+	model.setSnapshot(control.Snapshot{Workstreams: []workstream.Workstream{container}, Sessions: []control.Session{session}})
+	model.selected = sessionRowKey(session)
+	model.restoreSelection()
+	model.previewID = session.ID
+	model.preview = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau"
+
+	detailWidth := model.detailWidth()
+	detailLines := strings.Split(model.renderDetails(), "\n")
+	wrapped := 0
+	for _, line := range detailLines {
+		if got := ansi.StringWidth(line); got > detailWidth {
+			t.Fatalf("detail line width %d exceeded pane width %d: %q", got, detailWidth, ansi.Strip(line))
+		}
+		if strings.Contains(ansi.Strip(line), "alpha") || strings.Contains(ansi.Strip(line), "sigma") {
+			wrapped++
+		}
+	}
+	if wrapped < 2 {
+		t.Fatalf("long preview did not wrap within right pane width %d:\n%s", detailWidth, ansi.Strip(model.renderDetails()))
+	}
+
+	listWidth := model.listWidth()
+	for _, line := range strings.Split(model.renderWorkstreams(), "\n") {
+		if got := ansi.StringWidth(line); got > listWidth {
+			t.Fatalf("list line width %d exceeded pane width %d: %q", got, listWidth, ansi.Strip(line))
+		}
+	}
+	assertViewFits(t, model.View().Content, model.width, model.height)
 }
 
 func TestNonLayoutKeyLeavesResizeModeAndKeepsItsMeaning(t *testing.T) {
@@ -1248,7 +1493,7 @@ func TestLargeContextPaneGivesNotesAndTreeMoreRoom(t *testing.T) {
 	for range 100 {
 		model.resizeLowerPane(1)
 	}
-	lines := model.renderWorkstreamArtifacts(container, model.detailHeight())
+	lines := model.renderWorkstreamArtifacts(container, model.detailWidth(), model.detailHeight())
 	filesIndex := -1
 	for index, line := range lines {
 		if strings.Contains(ansi.Strip(line), "FILES") {

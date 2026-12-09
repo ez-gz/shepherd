@@ -665,7 +665,15 @@ Archiving stayed in the CLI. It is setup rather than operation, and it is the
 one organize action whose blast radius wants the deliberation of typing a
 command with `--yes`.
 
-The lower pane is read-only context that follows the selection: a workstream
+The preview pane sits to the right of the session list on terminals of at least
+100 columns and falls back below the list on narrower screens. Both panes share
+the full dashboard body height side by side, while the composer and footer
+remain full width at the bottom. Layout geometry lives in one place
+(`internal/ui/layout.go`) that both rendering and mouse hit-testing read, and
+each pane is clipped and padded independently so ANSI styles cannot bleed across
+the vertical divider.
+
+The preview pane is read-only context that follows the selection: a workstream
 renders a bounded `notes.md` preview and shallow artifact-directory tree, and a
 session renders its terminal preview instead. A selected session resolves to its
 parent workstream, so moving between a group and its members costs no read. This
@@ -676,9 +684,12 @@ reads when the selection lands somewhere new and costs nothing while the cursor
 sits still. `F3` forces a re-read of sessions, preview, and that context, which
 is the only way to observe an external write under a stationary cursor.
 
-`Ctrl-G` enters a narrow resize mode. Up grows the lower pane, Down gives those
-rows back to the session list, and `r` restores automatic sizing. The adjustment
-is process-local presentation state, not configuration or domain data.
+`Ctrl-G` enters a narrow resize mode. In side-by-side layout `Left` and `Right`
+(`Shift-Left`/`Shift-Right` or `PgUp`/`PgDn` faster) move the vertical divider;
+in the narrow stacked fallback `Up` grows the lower pane and `Down` gives those
+rows back to the session list; `r` restores automatic sizing in either layout.
+The adjustment is process-local presentation state, not configuration or domain
+data.
 
 `Esc` never quits. It leaves a reply and discards its draft, then clears the
 composer, then releases a move mark, then parks the cursor on Ungrouped.
@@ -698,8 +709,8 @@ Rows stay intentionally sparse: process mark, runner, short ID, truthful state,
 the **brief**, optional root basename, and runtime. The recent message preview
 is bounded tmux metadata for the lifetime of the retained runtime; Shepherd does
 not claim to see text entered directly in an attached native TUI. Detailed
-title, initial task, path, activity, and the exact terminal tail sit below the
-list.
+title, initial task, path, activity, and the exact terminal tail sit beside the
+list (or below it on narrow terminals).
 
 ### The brief
 
