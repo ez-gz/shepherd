@@ -821,8 +821,8 @@ Pilot:
 Workstreams and sessions accept a full id, an id prefix, or a workstream name.
 
 Dashboard:
-  Enter             send the draft where the composer prefix says it goes
-  Empty Space       aim the composer at the selected live session
+  Enter             send the draft where the composer prefix says it goes (default: reply)
+  Empty Space       switch between reply and new-session composer
   Shift-Enter       insert a composer newline (Ctrl-J fallback)
   Option-←/→        move by word; Option-Delete deletes a word
   Command-←/→       move to logical line start/end
@@ -833,8 +833,8 @@ Dashboard:
   Ctrl-S / F2       open settings (e edits JSON, r reloads)
   F3                re-read sessions, preview, and the selected notes/files
   Up / Down         select a session; move draft lines when multiline
-  Ctrl-G            resize snapshot/context with Up/Down; r resets
-  Empty Enter       collapse a workstream or attach a session (not while replying)
+  Ctrl-G            resize snapshot/context with Left/Right (Up/Down narrow); r resets
+  Empty Enter       collapse a workstream or attach a session
   Ctrl-N            create a workstream, named through the composer
   Ctrl-R            rename a workstream or edit/clear a session title
   Ctrl-T            mark a session; Ctrl-T on a workstream moves or adopts it
@@ -842,7 +842,7 @@ Dashboard:
   Ctrl-b d          detach the native terminal back to shepherd
   Ctrl-\            alternate one-chord detach shortcut
   Ctrl-X twice      stop runtime; repeat once pane-free to delete record
-  Esc               leave a reply, clear the composer, then select Ungrouped
+  Esc               discard draft, return to reply mode, or select Ungrouped
   Ctrl-C            quit the dashboard; Esc never quits
 
 Composer bindings are configurable in JSON and shown in settings/help.
