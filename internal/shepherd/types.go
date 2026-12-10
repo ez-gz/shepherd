@@ -147,6 +147,8 @@ type Supervisor interface {
 	RuntimeExists(context.Context, string, string) (bool, error)
 	Start(context.Context, StartRequest) (Session, error)
 	Send(context.Context, Session, string) error
+	SendNoEnter(context.Context, Session, string) error
+	SendKeys(context.Context, Session, []string, time.Duration) error
 	Capture(context.Context, Session, int) (string, error)
 	Stop(context.Context, Session) error
 	AttachCommand(Session) *exec.Cmd

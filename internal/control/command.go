@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/ez-gz/shepherd/internal/shepherd"
 	"github.com/ez-gz/shepherd/internal/workstream"
@@ -93,9 +94,18 @@ func (RegisterConversationAction) commandAction() {}
 type SendAction struct {
 	SessionID string
 	Message   string
+	NoEnter   bool
 }
 
 func (SendAction) commandAction() {}
+
+type SendKeysAction struct {
+	SessionID string
+	Keys      []string
+	Delay     time.Duration
+}
+
+func (SendKeysAction) commandAction() {}
 
 type StopAction struct{ SessionID string }
 
@@ -307,6 +317,9 @@ func validateActionScope(command Command) error {
 		return shepherd.ValidateInteractivePayload("prompt", action.Prompt)
 	case SendAction:
 		return shepherd.ValidateInteractivePayload("message", action.Message)
+	case SendKeysAction:
+		_, err := shepherd.ValidateKeys(action.Keys, action.Delay)
+		return err
 	case StopAction, DeleteSessionAction, SetSessionTitleAction,
 		RegisterConversationAction:
 		return nil

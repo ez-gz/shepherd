@@ -133,6 +133,8 @@ func (a *app) run(args []string) error {
 		return a.runSpawn(args[1:])
 	case "send":
 		return a.runSend(args[1:])
+	case "keys":
+		return a.runKeys(args[1:])
 	case "attach":
 		return a.runAttach(args[1:])
 	case "stop", "rm":
@@ -445,12 +447,13 @@ func (a *app) runList(args []string) error {
 func (a *app) runSend(args []string) error {
 	flags := a.newFlagSet("shepherd send")
 	socket := flags.String("socket", defaultSocket(), "private tmux socket name")
+	noEnter := flags.Bool("no-enter", false, "paste literal text without submitting Enter")
 	jsonOutput := flags.Bool("json", false, "write a machine-readable result")
 	if err := parseAnywhere(flags, args); err != nil {
 		return err
 	}
 	if flags.NArg() < 2 {
-		return errors.New("usage: shepherd send <session-id> <message>; put -- before a message that starts with a dash")
+		return errors.New("usage: shepherd send [--no-enter] <session-id> <message>; put -- before a message that starts with a dash")
 	}
 	controller, err := a.dial(*socket)
 	if err != nil {
@@ -462,13 +465,60 @@ func (a *app) runSend(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := controller.Send(ctx, session.ID, strings.Join(flags.Args()[1:], " ")); err != nil {
+	message := strings.Join(flags.Args()[1:], " ")
+	if *noEnter {
+		err = controller.SendNoEnter(ctx, session.ID, message)
+	} else {
+		err = controller.Send(ctx, session.ID, message)
+	}
+	if err != nil {
 		return err
 	}
 	if *jsonOutput {
-		return writeJSON(a.out, map[string]any{"session_id": session.ID, "status": "sent"})
+		return writeJSON(a.out, map[string]any{"session_id": session.ID, "status": "sent", "no_enter": *noEnter})
 	}
 	fmt.Fprintln(a.out, "sent to", format.ShortID(session.ID))
+	return nil
+}
+
+func (a *app) runKeys(args []string) error {
+	flags := a.newFlagSet("shepherd keys")
+	socket := flags.String("socket", defaultSocket(), "private tmux socket name")
+	delayMS := flags.Int("delay", 0, "milliseconds to pause between keys")
+	jsonOutput := flags.Bool("json", false, "write a machine-readable result")
+	if err := parseAnywhere(flags, args); err != nil {
+		return err
+	}
+	if flags.NArg() < 2 {
+		return errors.New("usage: shepherd keys [--delay ms] <session-id> <key...>")
+	}
+	delay := time.Duration(*delayMS) * time.Millisecond
+	specs, err := shepherd.ValidateKeys(flags.Args()[1:], delay)
+	if err != nil {
+		return err
+	}
+	controller, err := a.dial(*socket)
+	if err != nil {
+		return err
+	}
+	normalized := make([]string, len(specs))
+	for index, spec := range specs {
+		normalized[index] = spec.Input
+	}
+	timeout := 8*time.Second + time.Duration(len(specs))*delay
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	session, err := controller.Find(ctx, flags.Arg(0))
+	if err != nil {
+		return err
+	}
+	if err := controller.SendKeys(ctx, session.ID, normalized, delay); err != nil {
+		return err
+	}
+	if *jsonOutput {
+		return writeJSON(a.out, map[string]any{"session_id": session.ID, "keys": normalized, "status": "sent"})
+	}
+	fmt.Fprintf(a.out, "sent %d key(s) to %s\n", len(normalized), format.ShortID(session.ID))
 	return nil
 }
 
@@ -788,7 +838,10 @@ Usage:
   shepherd spawn [--json] [-r RUNNER] [-C DIR] [-w WORKSTREAM] LABEL
                                         start a session without the dashboard
   shepherd list [--json]                      list sessions
-  shepherd send [--json] ID MESSAGE           send a follow-up through tmux
+  shepherd send [--no-enter] [--json] ID MESSAGE
+                                        send literal text through tmux (with or without Enter)
+  shepherd keys [--delay MS] [--json] ID KEY...
+                                        send named keys or control chords through tmux
   shepherd attach ID                          enter the native agent terminal
   shepherd peek ID [--lines N]                print the pane's current frame
   shepherd history ID [--last N] [--json]     print what the runner recorded happened

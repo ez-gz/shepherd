@@ -499,6 +499,106 @@ func TestShiftEnterReachesAPaneThatNeverNegotiatedForIt(t *testing.T) {
 	}
 }
 
+func TestSendKeysAndSendNoEnterInRealTmux(t *testing.T) {
+	tmuxBinary := requireTmux(t)
+	token, err := randomToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	outPath := filepath.Join(root, "received.txt")
+	manager := &Tmux{
+		binary:     tmuxBinary,
+		socket:     fmt.Sprintf("shepherd-test-%d-%s", os.Getpid(), token),
+		executable: "/path/that/must/not/run",
+	}
+	t.Cleanup(func() { cleanupTestTmux(manager) })
+	t.Setenv("SHELL", "/bin/sh")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	session, err := manager.Start(ctx, shepherd.StartRequest{
+		ID:      "018f0000-0000-4000-8000-000000000005",
+		Backend: shepherd.BackendNoAgent,
+		Prompt:  "keys integration",
+		Root:    root,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// SendNoEnter stages text without submitting until a separate Enter key arrives.
+	if err := manager.SendNoEnter(ctx, session, "printf 'STAGED' > "+outPath); err != nil {
+		t.Fatalf("SendNoEnter: %v", err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	if _, statErr := os.Stat(outPath); !os.IsNotExist(statErr) {
+		t.Fatalf("SendNoEnter submitted the command early: stat err = %v", statErr)
+	}
+	// SendNoEnter must not overwrite LastUserMessage.
+	before, err := manager.Find(ctx, session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.LastUserMessage != "" {
+		t.Fatalf("SendNoEnter recorded LastUserMessage = %q", before.LastUserMessage)
+	}
+
+	// SendKeys submits the staged line with Enter, plus tests literal "-" and delay.
+	if err := manager.SendKeys(ctx, session, []string{"Enter"}, 0); err != nil {
+		t.Fatalf("SendKeys Enter: %v", err)
+	}
+	waitFor(t, 5*time.Second, func() bool {
+		data, readErr := os.ReadFile(outPath)
+		return readErr == nil && string(data) == "STAGED"
+	})
+
+	// SendKeys with literal single characters (including "-") and named Enter.
+	dashOut := filepath.Join(root, "dash.txt")
+	if err := manager.SendNoEnter(ctx, session, "printf '%s' "); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.SendKeys(ctx, session, []string{"-", "s"}, 15*time.Millisecond); err != nil {
+		t.Fatalf("SendKeys literal chars: %v", err)
+	}
+	if err := manager.SendNoEnter(ctx, session, " > "+dashOut); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.SendKeys(ctx, session, []string{"Enter"}, 0); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 5*time.Second, func() bool {
+		data, readErr := os.ReadFile(dashOut)
+		return readErr == nil && string(data) == "-s"
+	})
+
+	// Copy-mode refusal matches Send.
+	if _, err := manager.run(ctx, nil, "copy-mode", "-t", session.PaneID); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.SendKeys(ctx, session, []string{"Enter"}, 0); err == nil || !strings.Contains(err.Error(), "tmux mode") {
+		t.Fatalf("copy-mode SendKeys error = %v, want tmux mode refusal", err)
+	}
+	if err := manager.SendNoEnter(ctx, session, "x"); err == nil || !strings.Contains(err.Error(), "tmux mode") {
+		t.Fatalf("copy-mode SendNoEnter error = %v, want tmux mode refusal", err)
+	}
+	if _, err := manager.run(ctx, nil, "send-keys", "-X", "-t", session.PaneID, "cancel"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Dead-pane refusal matches Send.
+	if err := manager.Send(ctx, session, "exit 0"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 5*time.Second, func() bool {
+		current, findErr := manager.Find(context.Background(), session.ID)
+		return findErr == nil && !current.Alive()
+	})
+	if err := manager.SendKeys(ctx, session, []string{"Enter"}, 0); err == nil || !strings.Contains(err.Error(), "exited") {
+		t.Fatalf("dead-pane SendKeys error = %v, want exited refusal", err)
+	}
+}
+
 func waitFor(t *testing.T, timeout time.Duration, ready func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
