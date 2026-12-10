@@ -13,6 +13,7 @@ import (
 	"github.com/ez-gz/shepherd/internal/home"
 	learnshepherd "github.com/ez-gz/shepherd/skills/learn-shepherd"
 	manageshepherd "github.com/ez-gz/shepherd/skills/manage-shepherd"
+	shepherddelegate "github.com/ez-gz/shepherd/skills/shepherd-delegate"
 )
 
 const quickstartDocumentName = "QUICKSTART.md"
@@ -38,6 +39,8 @@ func pilotDocs() []pilotDoc {
 		{relative: "CLAUDE.md", contents: claudePointer},
 		{relative: quickstartDocumentName, contents: learnshepherd.Instructions},
 		{relative: filepath.Join("skills", "manage-shepherd", "SKILL.md"), contents: manageshepherd.Skill},
+		{relative: filepath.Join("skills", "shepherd-delegate", "SKILL.md"), contents: shepherddelegate.Skill},
+		{relative: filepath.Join("skills", "shepherd-delegate", "RUNNERS.md"), contents: shepherddelegate.Runners},
 	}
 }
 
@@ -64,8 +67,15 @@ func (a *app) runInit(args []string) error {
 	for _, name := range written {
 		fmt.Fprintf(a.out, "wrote %s\n", filepath.Join(dir, name))
 	}
-	if len(written) == 0 {
-		fmt.Fprintf(a.out, "%s already has its instructions; pass --force to refresh them\n", dir)
+	if !*force {
+		if outdated := outdatedPilotDocs(dir); len(outdated) > 0 {
+			fmt.Fprintf(a.out, "outdated instructions in %s (pass --force to refresh):\n", dir)
+			for _, name := range outdated {
+				fmt.Fprintf(a.out, "  %s\n", filepath.Join(dir, name))
+			}
+		} else if len(written) == 0 {
+			fmt.Fprintf(a.out, "%s already has current instructions; pass --force to rewrite them\n", dir)
+		}
 	}
 
 	// shepherd init is the explicit opt-in. An installation that already has
@@ -124,6 +134,23 @@ func installPilotDocs(force bool) (string, []string, error) {
 		written = append(written, doc.relative)
 	}
 	return dir, written, nil
+}
+
+// outdatedPilotDocs returns the relative paths of installed instruction files
+// whose contents differ from what this binary embeds, so `shepherd init` can
+// tell upgrading users what `--force` would refresh without overwriting edits.
+func outdatedPilotDocs(dir string) []string {
+	var outdated []string
+	for _, doc := range pilotDocs() {
+		data, err := os.ReadFile(filepath.Join(dir, doc.relative))
+		if err != nil {
+			continue
+		}
+		if string(data) != doc.contents {
+			outdated = append(outdated, doc.relative)
+		}
+	}
+	return outdated
 }
 
 // writePrivateFile installs one file atomically at mode 0600, matching how

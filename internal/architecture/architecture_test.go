@@ -41,7 +41,7 @@ var allowedImports = map[string][]string{
 		"internal/env", "internal/format", "internal/shepherd", "internal/home",
 		"internal/runner", "internal/supervisor", "internal/transcript", "internal/ui",
 		"internal/workstream",
-		"skills/learn-shepherd", "skills/manage-shepherd",
+		"skills/learn-shepherd", "skills/manage-shepherd", "skills/shepherd-delegate",
 	},
 	"internal/architecture": {},
 	"internal/autotitle":    {"internal/env", "internal/format"},
@@ -76,9 +76,10 @@ var allowedImports = map[string][]string{
 		"internal/format", "internal/shepherd", "internal/runner", "internal/workstream",
 		"internal/transcript",
 	},
-	"internal/workstream":    {"internal/env", "internal/shepherd", "internal/home"},
-	"skills/learn-shepherd":  {},
-	"skills/manage-shepherd": {},
+	"internal/workstream":      {"internal/env", "internal/shepherd", "internal/home"},
+	"skills/learn-shepherd":    {},
+	"skills/manage-shepherd":   {},
+	"skills/shepherd-delegate": {},
 }
 
 // singleHomeFunctions names the shared helpers that were forked across packages
