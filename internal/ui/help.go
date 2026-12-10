@@ -193,9 +193,10 @@ func (m Model) helpContentLines() []string {
 	}{
 		{"shepherd", "Open the dashboard."},
 		{"shepherd quickstart", "Launch Claude in the Shepherd home and attach an agent-guided first-use tour."},
-		{"shepherd spawn [--json] [-r RUNNER] [-C DIR] [-w WORKSTREAM] LABEL", "Start a session without opening the dashboard; --json returns a machine-readable result."},
+		{"shepherd spawn [--json] [-r RUNNER] [-m MODEL] [-t TITLE] [-C DIR] [-w WORKSTREAM] LABEL", "Start a session without opening the dashboard; --json returns a machine-readable result."},
 		{"shepherd list [--json]", "List durable sessions and orphaned runtimes; --json returns the complete machine-readable projection."},
-		{"shepherd send [--json] ID MESSAGE", "Send a follow-up through tmux; --json returns a machine-readable result."},
+		{"shepherd send [--no-enter] [--json] ID MESSAGE", "Send literal text through tmux (optionally without submitting Enter); --json returns a machine-readable result."},
+		{"shepherd keys [--delay MS] [--json] ID KEY...", "Send named keys, control chords, or single characters to a live pane."},
 		{"shepherd attach ID", "Enter a session's native terminal."},
 		{"shepherd stop ID", "Stop its runtime and keep the durable record."},
 		{"shepherd doctor", "Check tmux, runners, settings, and local state paths."},

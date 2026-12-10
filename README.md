@@ -6,13 +6,18 @@ into durable workstreams, lets you send follow-ups, and hands your terminal
 directly to the native agent UI when you attach.
 
 You can operate Shepherd yourself or ask an LLM to operate it through the same
-guarded CLI. Shepherd packages an agent contract and command skill in its home
-directory so a native coding agent can organize workstreams and sessions,
-maintain notes and artifacts, and report state on your behalf.
+guarded CLI. Shepherd packages an agent contract and focused skills in its home
+directory (`manage-shepherd` for operating Shepherd and `shepherd-delegate` for
+agent-to-agent coordination) so a native coding agent can organize workstreams
+and sessions, maintain notes and artifacts, and coordinate worker sessions on
+your behalf.
 
 Tmux remains the runtime supervisor and the coding-agent CLIs remain the native
 runners. Shepherd adds a small durable organization layer without introducing a
 daemon, manager agent, task graph, or replacement execution engine.
+
+<!-- demo-video -->
+*Demo video coming soon — side-by-side preview split, reply-first composer, and multi-agent workstreams.*
 
 ## Nouns
 
@@ -256,14 +261,17 @@ and retains an interrupted pending launch when its original socket is unknown.
 The same primitives are available without the TUI:
 
 ```sh
-shepherd spawn -r claude -C ~/code/project "Investigate the flaky test"
-shepherd spawn -r codex -C ~/code/project -w "Core" "Implement the fix"
-shepherd spawn -r no-agent -C ~/code/project "scratch shell"
+shepherd spawn -r claude -m sonnet -t "Sonnet reviewer" -C ~/code/project "Investigate the flaky test"
+shepherd spawn -r codex -m gpt-5.4 -C ~/code/project -w "Core" "Implement the fix"
+shepherd spawn -r no-agent -t "Shell" -C ~/code/project "scratch shell"
 shepherd list
 shepherd send a1b2c3 "Also check whether the retry hides the root cause"
+shepherd send --no-enter a1b2c3 "/model"
+shepherd keys a1b2c3 Down Enter
 shepherd list --json
 shepherd spawn --json -r codex -C ~/code/project "Machine-readable launch"
 shepherd send --json a1b2c3 "Machine-readable delivery result"
+shepherd keys --json a1b2c3 Enter
 shepherd attach a1b2c3
 shepherd stop a1b2c3
 ```
@@ -370,10 +378,12 @@ Shepherd's state. Shepherd writes the instructions for one into `~/.shepherd`:
 
 ```text
 ~/.shepherd/
-  AGENTS.md                       operating contract, read by Codex and Claude
-  CLAUDE.md                       pointer to AGENTS.md
-  QUICKSTART.md                   interactive first-use guide read by Claude
-  skills/manage-shepherd/SKILL.md   the full command reference
+  AGENTS.md                             operating contract, read by Codex and Claude
+  CLAUDE.md                             pointer to AGENTS.md
+  QUICKSTART.md                         interactive first-use guide read by Claude
+  skills/manage-shepherd/SKILL.md       operating Shepherd state, dashboard, and user requests
+  skills/shepherd-delegate/SKILL.md     agent-to-agent delegation, briefs, tags, keys, and unsticking
+  skills/shepherd-delegate/RUNNERS.md   per-runner quirks and picker mechanics (Codex, Claude, hosted CLIs)
 ```
 
 A new installation is also seeded with one workstream named `shepherd-managers`,
@@ -403,8 +413,9 @@ move those three sessions into it", "register ~/code/api-client as a root",
 "what's running right now?" — instead of remembering which key does it.
 
 Those files are installed on first run and are **never overwritten**, so house
-rules you add to `AGENTS.md` survive upgrades. `shepherd init --force` refreshes them
-from a newer binary.
+rules you add to `AGENTS.md` survive upgrades. Missing files added in newer
+releases install automatically; `shepherd init` lists any existing files that
+differ from the current binary, and `shepherd init --force` refreshes them.
 
 The pilot is an ordinary agent with a shell, not a privileged one. It acts as
 you, through the same CLI and the same command plane, and holds no grant of any

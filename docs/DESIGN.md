@@ -285,13 +285,19 @@ guarded by an advisory lock. Storage remains behind a repository interface so a
 later SQLite implementation does not change the domain contract.
 
 That directory is also where the **pilot** lives. Every organizing action the
-controller exposes now has a CLI verb, so an ordinary agent running in
-`~/.shepherd` can maintain Shepherd's durable state through the same typed command
-plane the dashboard uses. Its instructions are embedded in the binary and
-installed as `AGENTS.md`, a `CLAUDE.md` pointer, and
-`skills/manage-shepherd/SKILL.md`. The human onboarding guide is installed beside
-them as `QUICKSTART.md`. Existing files are never overwritten, so user edits
-survive an upgrade and `shepherd init --force` is the explicit refresh.
+controller exposes has a CLI verb — including `shepherd keys` for sending
+validated named keys/chords to TUI pickers, `shepherd send --no-enter` for
+staging text without submitting, and `shepherd spawn --model`/`--title` for
+session-scoped runner launches — so an ordinary agent running in `~/.shepherd`
+can maintain Shepherd's durable state or coordinate worker sessions through the
+same typed command plane the dashboard uses. Its instructions are embedded in
+the binary and installed as `AGENTS.md`, a `CLAUDE.md` pointer,
+`skills/manage-shepherd/SKILL.md` (operating Shepherd for a user), and
+`skills/shepherd-delegate/{SKILL.md,RUNNERS.md}` (agent-to-agent delegation and
+an extensible per-runner reference). The human onboarding guide is installed
+beside them as `QUICKSTART.md`. Existing files are never overwritten, so user
+edits survive an upgrade; new files install automatically, `shepherd init`
+reports outdated files, and `shepherd init --force` is the explicit refresh.
 
 A new installation is seeded with a `shepherd-managers` workstream rooted only at
 the home directory, so a pilot can be launched from the dashboard without
