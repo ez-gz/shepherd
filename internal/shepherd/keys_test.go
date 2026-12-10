@@ -85,3 +85,36 @@ func TestValidateKeysBoundsCountAndDelay(t *testing.T) {
 		t.Fatalf("ValidateKeys valid call failed: %v", err)
 	}
 }
+
+func TestValidateModelChecksSyntaxAndRunnerSupport(t *testing.T) {
+	for _, valid := range []struct {
+		backend Backend
+		model   string
+	}{
+		{BackendClaude, "sonnet"},
+		{BackendClaude, "claude-sonnet-4-6"},
+		{BackendCodex, "gpt-5.4"},
+	} {
+		if err := ValidateModel(valid.backend, valid.model); err != nil {
+			t.Errorf("ValidateModel(%q, %q) unexpected error: %v", valid.backend, valid.model, err)
+		}
+	}
+	for _, bad := range []struct {
+		backend Backend
+		model   string
+		want    string
+	}{
+		{BackendClaude, "", "cannot be empty"},
+		{BackendClaude, "-sonnet", "cannot start with '-'"},
+		{BackendCodex, "--dangerously-skip-permissions", "cannot start with '-'"},
+		{BackendClaude, "sonnet 4", "whitespace"},
+		{BackendCodex, "gpt\t5", "whitespace"},
+		{BackendCodex, "gpt\n5", "whitespace"},
+		{BackendNoAgent, "sonnet", "no-agent"},
+	} {
+		err := ValidateModel(bad.backend, bad.model)
+		if err == nil || !strings.Contains(err.Error(), bad.want) {
+			t.Errorf("ValidateModel(%q, %q) = %v, want error containing %q", bad.backend, bad.model, err, bad.want)
+		}
+	}
+}

@@ -245,6 +245,84 @@ func TestExecEncodedCarriesResumeTargetWithoutShellEvaluation(t *testing.T) {
 	}
 }
 
+func TestModelFlagTableAndArguments(t *testing.T) {
+	for backend, wantFlag := range map[shepherd.Backend]string{
+		shepherd.BackendCodex:  "-m",
+		shepherd.BackendClaude: "--model",
+	} {
+		flag, ok := ModelFlag(backend)
+		if !ok || flag != wantFlag {
+			t.Fatalf("ModelFlag(%q) = (%q, %v), want (%q, true)", backend, flag, ok, wantFlag)
+		}
+	}
+	if _, ok := ModelFlag(shepherd.BackendNoAgent); ok {
+		t.Fatal("ModelFlag(no-agent) unexpectedly returned a flag")
+	}
+
+	codex, err := AdapterFor(shepherd.BackendCodex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotCodex := withoutInstrumentation(shepherd.BackendCodex, codex.Arguments(Launch{
+		Prompt: "fix it", Model: "gpt-5.4",
+	}))
+	if want := []string{"-m", "gpt-5.4", "--", "fix it"}; !slices.Equal(gotCodex, want) {
+		t.Fatalf("codex args = %#v, want %#v", gotCodex, want)
+	}
+
+	claude, err := AdapterFor(shepherd.BackendClaude)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotClaude := withoutInstrumentation(shepherd.BackendClaude, claude.Arguments(Launch{
+		Prompt: "review", Title: "Sonnet", Model: "sonnet",
+		SessionID: "018f0000-0000-4000-8000-000000000000",
+	}))
+	wantClaude := []string{
+		"--model", "sonnet",
+		"--session-id", "018f0000-0000-4000-8000-000000000000",
+		"--name", "Sonnet", "--", "review",
+	}
+	if !slices.Equal(gotClaude, wantClaude) {
+		t.Fatalf("claude args = %#v, want %#v", gotClaude, wantClaude)
+	}
+}
+
+func TestInteractiveEnvironmentStripsNestingMarkersAndKeepsCredentials(t *testing.T) {
+	input := []string{
+		"PATH=/usr/bin",
+		"NO_COLOR=1",
+		"ANTHROPIC_API_KEY=secret",
+		"CLAUDE_CODE_USE_BEDROCK=1",
+		"CLAUDE_CODE_USE_VERTEX=1",
+		"OPENAI_API_KEY=openai-secret",
+		"SHEPHERD_SESSION_ID=018f0000-0000-4000-8000-000000000000",
+	}
+	for _, name := range NestingEnvVars {
+		input = append(input, name+"=inherited")
+	}
+	got := interactiveEnvironment(input)
+	for _, forbidden := range append([]string{"NO_COLOR"}, NestingEnvVars...) {
+		for _, entry := range got {
+			if strings.HasPrefix(entry, forbidden+"=") {
+				t.Errorf("interactiveEnvironment retained %q", entry)
+			}
+		}
+	}
+	for _, keep := range []string{
+		"PATH=/usr/bin",
+		"ANTHROPIC_API_KEY=secret",
+		"CLAUDE_CODE_USE_BEDROCK=1",
+		"CLAUDE_CODE_USE_VERTEX=1",
+		"OPENAI_API_KEY=openai-secret",
+		"SHEPHERD_SESSION_ID=018f0000-0000-4000-8000-000000000000",
+	} {
+		if !slices.Contains(got, keep) {
+			t.Errorf("interactiveEnvironment dropped %q", keep)
+		}
+	}
+}
+
 func TestExecEncodedHelper(t *testing.T) {
 	if os.Getenv("SHEPHERD_EXEC_HELPER") != "1" {
 		return
@@ -256,6 +334,7 @@ func TestExecEncodedHelper(t *testing.T) {
 		os.Getenv("SHEPHERD_TEST_COMMAND"),
 		os.Getenv("SHEPHERD_TEST_RESUME"),
 		os.Getenv("SHEPHERD_TEST_FORK"),
+		os.Getenv("SHEPHERD_TEST_MODEL"),
 	)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

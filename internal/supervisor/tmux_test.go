@@ -184,6 +184,19 @@ func TestInteractivePayloadLimitPrecedesTmuxIO(t *testing.T) {
 	}
 }
 
+func TestSafeEnvironmentNameExcludesRunnerNestingMarkers(t *testing.T) {
+	for _, name := range runner.NestingEnvVars {
+		if safeEnvironmentName(name) {
+			t.Errorf("safeEnvironmentName(%q) = true, want false", name)
+		}
+	}
+	for _, keep := range []string{"ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "OPENAI_API_KEY"} {
+		if !safeEnvironmentName(keep) {
+			t.Errorf("safeEnvironmentName(%q) = false, want true", keep)
+		}
+	}
+}
+
 func exitCodePointer(code int) *int { return &code }
 
 func TestParseSessionIgnoresMalformedOptionalUserMessage(t *testing.T) {

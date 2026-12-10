@@ -49,11 +49,15 @@ func main() {
 		return
 	}
 	if len(os.Args) > 1 && os.Args[1] == "__agent" {
-		if len(os.Args) != 8 {
+		if len(os.Args) != 8 && len(os.Args) != 9 {
 			fmt.Fprintln(os.Stderr, "shepherd: invalid internal runner invocation")
 			os.Exit(2)
 		}
-		if err := runner.ExecEncoded(os.Args[2], os.Args[3], os.Args[4], os.Args[5], os.Args[6], os.Args[7]); err != nil {
+		encodedModel := ""
+		if len(os.Args) == 9 {
+			encodedModel = os.Args[8]
+		}
+		if err := runner.ExecEncoded(os.Args[2], os.Args[3], os.Args[4], os.Args[5], os.Args[6], os.Args[7], encodedModel); err != nil {
 			fmt.Fprintln(os.Stderr, "shepherd:", err)
 			os.Exit(127)
 		}
@@ -354,6 +358,10 @@ func (a *app) runSpawn(args []string) error {
 	flags.StringVar(root, "C", *root, "agent working directory")
 	runnerValue := flags.String("runner", string(settings.DefaultRunner), "runner: codex, claude, or no-agent")
 	flags.StringVar(runnerValue, "r", *runnerValue, "runner: codex, claude, or no-agent")
+	model := flags.String("model", "", "session-only model override for native runners")
+	flags.StringVar(model, "m", "", "session-only model override for native runners")
+	title := flags.String("title", "", "durable session title")
+	flags.StringVar(title, "t", "", "durable session title")
 	socket := flags.String("socket", defaultSocket(), "private tmux socket name")
 	workstreamQuery := flags.String("workstream", "", "workstream name or id (default: Ungrouped)")
 	flags.StringVar(workstreamQuery, "w", *workstreamQuery, "workstream name or id (default: Ungrouped)")
@@ -361,13 +369,30 @@ func (a *app) runSpawn(args []string) error {
 	if err := parseAnywhere(flags, args); err != nil {
 		return err
 	}
+	modelSet, titleSet := false, false
+	flags.Visit(func(visited *flag.Flag) {
+		switch visited.Name {
+		case "model", "m":
+			modelSet = true
+		case "title", "t":
+			titleSet = true
+		}
+	})
 	prompt := strings.TrimSpace(strings.Join(flags.Args(), " "))
 	if prompt == "" {
-		return errors.New("usage: shepherd spawn [-r codex|claude|no-agent] [-C dir] <task-or-label>; put -- before a task that starts with a dash")
+		return errors.New("usage: shepherd spawn [-r codex|claude|no-agent] [-m model] [-t title] [-C dir] [-w workstream] <task-or-label>; put -- before a task that starts with a dash")
 	}
 	backend, err := shepherd.ParseBackend(*runnerValue)
 	if err != nil {
 		return err
+	}
+	if modelSet {
+		if err := shepherd.ValidateModel(backend, *model); err != nil {
+			return err
+		}
+	}
+	if titleSet && strings.TrimSpace(*title) == "" {
+		return errors.New("title cannot be empty")
 	}
 	controller, err := a.dial(*socket)
 	if err != nil {
@@ -387,7 +412,7 @@ func (a *app) runSpawn(args []string) error {
 		}
 	}
 	session, err := controller.Start(ctx, control.StartRequest{
-		Backend: backend, Prompt: prompt, Root: *root, WorkstreamID: workstreamID,
+		Backend: backend, Prompt: prompt, Model: *model, Title: *title, Root: *root, WorkstreamID: workstreamID,
 	})
 	if err != nil {
 		return err
@@ -397,10 +422,17 @@ func (a *app) runSpawn(args []string) error {
 		name = session.Runtime.Name
 	}
 	if *jsonOutput {
-		return writeJSON(a.out, map[string]any{
+		payload := map[string]any{
 			"id": session.ID, "runner": session.Backend, "state": cliStatus(session),
 			"workstream_id": session.WorkstreamID, "runtime_name": name, "root": session.Root,
-		})
+		}
+		if session.Record.Title != "" {
+			payload["title"] = session.Record.Title
+		}
+		if *model != "" {
+			payload["model"] = *model
+		}
+		return writeJSON(a.out, payload)
 	}
 	fmt.Fprintf(a.out, "started %s %s (%s)\n", session.Backend, format.ShortID(session.ID), name)
 	return nil
@@ -835,7 +867,7 @@ Usage:
   shepherd [--runner codex|claude|no-agent] [-C DIR]
                                         open the dashboard
   shepherd quickstart                    launch Claude in ~/.shepherd for an agent-guided tour
-  shepherd spawn [--json] [-r RUNNER] [-C DIR] [-w WORKSTREAM] LABEL
+  shepherd spawn [--json] [-r RUNNER] [-m MODEL] [-t TITLE] [-C DIR] [-w WORKSTREAM] LABEL
                                         start a session without the dashboard
   shepherd list [--json]                      list sessions
   shepherd send [--no-enter] [--json] ID MESSAGE

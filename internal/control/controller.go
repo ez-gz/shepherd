@@ -135,6 +135,8 @@ type Snapshot struct {
 type StartRequest struct {
 	Backend      shepherd.Backend
 	Prompt       string
+	Model        string
+	Title        string
 	Root         string
 	WorkstreamID string
 	// resume names a native conversation the new session continues. It is
@@ -211,8 +213,8 @@ func (c *Controller) Execute(ctx context.Context, command Command) (CommandResul
 	switch action := command.Action.(type) {
 	case StartAction:
 		session, err := c.start(ctx, StartRequest{
-			Backend: action.Backend, Prompt: action.Prompt, Root: action.Root,
-			WorkstreamID: command.Scope.WorkstreamID,
+			Backend: action.Backend, Prompt: action.Prompt, Model: action.Model, Title: action.Title,
+			Root: action.Root, WorkstreamID: command.Scope.WorkstreamID,
 		})
 		return CommandResult{Session: session}, err
 	case ResumeSessionAction:
@@ -359,7 +361,7 @@ func (c *Controller) Find(ctx context.Context, query string) (Session, error) {
 
 func (c *Controller) Start(ctx context.Context, request StartRequest) (Session, error) {
 	result, err := c.Execute(ctx, humanCommand(scopeForWorkstream(request.WorkstreamID), StartAction{
-		Backend: request.Backend, Prompt: request.Prompt, Root: request.Root,
+		Backend: request.Backend, Prompt: request.Prompt, Model: request.Model, Title: request.Title, Root: request.Root,
 	}))
 	return result.Session, err
 }
@@ -387,6 +389,11 @@ func (c *Controller) startLocked(ctx context.Context, request StartRequest) (Ses
 	if _, err := shepherd.ParseBackend(string(request.Backend)); err != nil {
 		return Session{}, err
 	}
+	if request.Model != "" {
+		if err := shepherd.ValidateModel(request.Backend, request.Model); err != nil {
+			return Session{}, err
+		}
+	}
 	root, err := validateRoot(request.Root)
 	if err != nil {
 		return Session{}, err
@@ -396,8 +403,9 @@ func (c *Controller) startLocked(ctx context.Context, request StartRequest) (Ses
 		return Session{}, err
 	}
 	now := c.now()
+	title := cleanTitle(request.Title)
 	record := workstream.SessionRecord{
-		ID: id, Backend: request.Backend, InitialPrompt: prompt, InitialRoot: root,
+		ID: id, Backend: request.Backend, Title: title, InitialPrompt: prompt, InitialRoot: root,
 		CreatedAt: now, Launch: workstream.LaunchIntent{Status: workstream.LaunchPending},
 	}
 	_, err = c.store.Mutate(ctx, func(state *workstream.State) (bool, error) {
@@ -436,8 +444,8 @@ func (c *Controller) startLocked(ctx context.Context, request StartRequest) (Ses
 	if launchErr == nil {
 		startAttempted = true
 		runtime, launchErr = c.supervisor.Start(ctx, shepherd.StartRequest{
-			ID: id, Backend: request.Backend, Prompt: prompt, Root: root, Command: command,
-			Resume: request.resume, Fork: request.fork,
+			ID: id, Backend: request.Backend, Prompt: prompt, Title: title, Model: request.Model,
+			Root: root, Command: command, Resume: request.resume, Fork: request.fork,
 		})
 	}
 	if launchErr != nil && startAttempted {

@@ -457,6 +457,11 @@ func (t *Tmux) Start(ctx context.Context, request shepherd.StartRequest) (shephe
 	if _, err := shepherd.ParseBackend(string(request.Backend)); err != nil {
 		return shepherd.Session{}, err
 	}
+	if request.Model != "" {
+		if err := shepherd.ValidateModel(request.Backend, request.Model); err != nil {
+			return shepherd.Session{}, err
+		}
+	}
 	var command []string
 	if request.Backend != shepherd.BackendNoAgent {
 		var err error
@@ -482,7 +487,11 @@ func (t *Tmux) Start(ctx context.Context, request shepherd.StartRequest) (shephe
 
 	id := request.ID
 	name := "shepherd-" + id
-	title := titleFor(request.Prompt, id)
+	titleSource := request.Prompt
+	if strings.TrimSpace(request.Title) != "" {
+		titleSource = request.Title
+	}
+	title := titleFor(titleSource, id)
 	started := time.Now()
 	newSession := []string{
 		"new-session", "-d", "-P", "-F", "#{pane_id}",
@@ -499,6 +508,7 @@ func (t *Tmux) Start(ctx context.Context, request shepherd.StartRequest) (shephe
 			t.executable, "__agent", string(request.Backend),
 			runner.Encode(request.Prompt), runner.Encode(title), encodedCommand,
 			runner.Encode(request.Resume), forkArgument(request.Fork),
+			runner.Encode(request.Model),
 		)
 	}
 	commands := [][]string{
@@ -1102,7 +1112,7 @@ func currentEnvironmentNames(serverEnvironment string) []string {
 }
 
 func safeEnvironmentName(value string) bool {
-	if !validEnvironmentName(value) {
+	if !validEnvironmentName(value) || runner.IsNestingEnvVar(value) {
 		return false
 	}
 	switch value {

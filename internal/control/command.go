@@ -52,6 +52,8 @@ type Action interface{ commandAction() }
 type StartAction struct {
 	Backend shepherd.Backend
 	Prompt  string
+	Model   string
+	Title   string
 	Root    string
 }
 
@@ -310,7 +312,13 @@ func validateActionScope(command Command) error {
 	// A resume is a start: either scope is meaningful, because the scope names
 	// where the new session lands.
 	case StartAction:
-		return shepherd.ValidateInteractivePayload("prompt", action.Prompt)
+		if err := shepherd.ValidateInteractivePayload("prompt", action.Prompt); err != nil {
+			return err
+		}
+		if action.Model != "" {
+			return shepherd.ValidateModel(action.Backend, action.Model)
+		}
+		return nil
 	case ResumeSessionAction:
 		return shepherd.ValidateInteractivePayload("prompt", action.Prompt)
 	case ForkSessionAction:
