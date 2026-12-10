@@ -192,7 +192,7 @@ shepherd spawn --json -r claude --model sonnet -t "Sonnet" -w X -C ~/code/app "S
 # 3. Spawn a no-agent shell for agy Neon with --json, read the `id` field, and send the launch command
 shepherd spawn --json -r no-agent -t "Neon" -w X -C ~/code/app "agy neon"
 # use the `id` field from the JSON response as <neon-id>:
-shepherd send <neon-id> "agy --model gemini-4-neon-xhigh --dangerously-skip-permissions"
+shepherd send <neon-id> "agy --model gemini-4-neon-xhigh --dangerously-skip-permissions --mode accept-edits --settings '{\"artifactReviewPolicy\":\"always-proceed\"}'"
 
 # 4. Peek the Neon pane and accept the trust-folder prompt if shown
 shepherd peek <neon-id> --lines 25

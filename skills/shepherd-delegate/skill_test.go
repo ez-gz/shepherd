@@ -14,6 +14,7 @@ func TestDelegationSkillCarriesCoreWorkflowContract(t *testing.T) {
 		"shepherd ws root add",
 		"shepherd spawn --json -r claude -m sonnet",
 		"returned `id` field",
+		`agy --model gemini-4-neon-xhigh --dangerously-skip-permissions --mode accept-edits --settings '{\"artifactReviewPolicy\":\"always-proceed\"}'`,
 		"brief-<tag>.md",
 		"<TAG>-PLAN",
 		"<TAG>-Q",
@@ -46,10 +47,15 @@ func TestRunnersReferenceCarriesAllFieldLessons(t *testing.T) {
 		"## Hosted CLIs (`-r no-agent`)",
 		"never executed as a shell command",
 		"### `agy`",
+		`--dangerously-skip-permissions --mode accept-edits --settings '{\"artifactReviewPolicy\":\"always-proceed\"}'`,
+		"does not gate commands; `--mode accept-edits` clears it",
 		"trust-folder prompt",
 		"shepherd keys <id> Enter",
-		"--dangerously-skip-permissions",
-		"(known issue)",
+		"artifactReviewPolicy",
+		"Denylisted commands are blocked outright, not prompted",
+		"ask a question itself",
+		"relaunch them with the command above",
+		"shepherd peek <id> --lines 30",
 	} {
 		if !strings.Contains(runners, want) {
 			t.Errorf("shepherd-delegate RUNNERS.md is missing field lesson %q", want)
@@ -58,6 +64,8 @@ func TestRunnersReferenceCarriesAllFieldLessons(t *testing.T) {
 	for _, forbidden := range []string{
 		"improvements item 4",
 		"Fixed in Shepherd",
+		"Permission-prompt hang in",
+		"(known issue)",
 	} {
 		if strings.Contains(runners, forbidden) {
 			t.Errorf("shepherd-delegate RUNNERS.md still contains %q", forbidden)
