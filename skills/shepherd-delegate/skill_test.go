@@ -12,7 +12,8 @@ func TestDelegationSkillCarriesCoreWorkflowContract(t *testing.T) {
 		"RUNNERS.md",
 		"$SHEPHERD_SESSION_ID",
 		"shepherd ws root add",
-		"shepherd spawn -r claude -m sonnet",
+		"shepherd spawn --json -r claude -m sonnet",
+		"returned `id` field",
 		"brief-<tag>.md",
 		"<TAG>-PLAN",
 		"<TAG>-Q",
@@ -40,18 +41,26 @@ func TestRunnersReferenceCarriesAllFieldLessons(t *testing.T) {
 		"## Claude Code",
 		"saves `<model>` as the user's global default",
 		"CLAUDE_CODE_CHILD_SESSION",
-		"Fixed in Shepherd ≥ this release",
+		"Shepherd strips these verified Claude nesting markers",
+		"panes launched outside Shepherd may still inherit them",
 		"## Hosted CLIs (`-r no-agent`)",
 		"never executed as a shell command",
 		"### `agy`",
 		"trust-folder prompt",
 		"shepherd keys <id> Enter",
 		"--dangerously-skip-permissions",
-		"under investigation",
-		"improvements item 4",
+		"(known issue)",
 	} {
 		if !strings.Contains(runners, want) {
 			t.Errorf("shepherd-delegate RUNNERS.md is missing field lesson %q", want)
+		}
+	}
+	for _, forbidden := range []string{
+		"improvements item 4",
+		"Fixed in Shepherd",
+	} {
+		if strings.Contains(runners, forbidden) {
+			t.Errorf("shepherd-delegate RUNNERS.md still contains %q", forbidden)
 		}
 	}
 }

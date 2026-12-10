@@ -26,12 +26,12 @@ updating a runner is a local edit without changing `SKILL.md` or
 - **Child-session transcript saving (`CLAUDE_CODE_CHILD_SESSION`):** When a
   Claude pilot or lead spawns another Claude session, inheriting
   `CLAUDE_CODE_CHILD_SESSION` causes Claude Code to turn transcript saving off
-  (so `shepherd history` reports `missing`). **Fixed in Shepherd ≥ this
-  release:** Shepherd strips verified Claude nesting markers (`CLAUDECODE`,
-  `CLAUDE_CODE_CHILD_SESSION`, `CLAUDE_CODE_ENTRYPOINT`,
-  `CLAUDE_CODE_SESSION_ID`, `CLAUDE_PID`) from spawned runner environments.
-  On older Shepherd binaries or manually launched panes, verify with
-  `shepherd history <id>` before assuming transcripts are being saved.
+  (so `shepherd history` reports `missing`). Shepherd strips these verified
+  Claude nesting markers (`CLAUDECODE`, `CLAUDE_CODE_CHILD_SESSION`,
+  `CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CODE_SESSION_ID`, `CLAUDE_PID`) from
+  spawned runner environments; panes launched outside Shepherd may still
+  inherit them, so verify with `shepherd history <id>` if transcripts are
+  missing.
 
 ## Hosted CLIs (`-r no-agent`)
 
@@ -56,7 +56,7 @@ updating a runner is a local edit without changing `SKILL.md` or
 - **Trust-folder prompt:** On first launch in a directory, `agy` stops at a
   trust-folder prompt. Run `shepherd peek <id> --lines 25`, confirm the prompt
   is for the intended directory, and accept it with `shepherd keys <id> Enter`.
-- **Permission-prompt hang in `"auto"` mode (known issue, under investigation — improvements item 4):**
+- **Permission-prompt hang in `"auto"` mode (known issue):**
   Even when launched with `--dangerously-skip-permissions`, `agy` in `"auto"`
   mode still pauses for approval on deploys, git pushes, and live-state
   commands, and a session can sit stuck waiting silently for days.

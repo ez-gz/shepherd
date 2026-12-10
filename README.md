@@ -262,7 +262,7 @@ The same primitives are available without the TUI:
 
 ```sh
 shepherd spawn -r claude -m sonnet -t "Sonnet reviewer" -C ~/code/project "Investigate the flaky test"
-shepherd spawn -r codex -m gpt-5.4 -C ~/code/project -w "Core" "Implement the fix"
+shepherd spawn -r codex -m <model> -C ~/code/project -w "Core" "Implement the fix"
 shepherd spawn -r no-agent -t "Shell" -C ~/code/project "scratch shell"
 shepherd list
 shepherd send a1b2c3 "Also check whether the retry hides the root cause"

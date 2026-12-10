@@ -22,14 +22,19 @@ Confirmation rules still apply: confirm spawns and stops with the user (runner, 
 For native runners (`claude`, `codex`), prefer session-only model selection at spawn time so you never mutate the user's global defaults:
 
 ```sh
-shepherd spawn -r claude -m sonnet -t "Sonnet reviewer" -w WORKSTREAM -C DIR "Read brief.md and start."
-shepherd spawn -r codex  -m gpt-5.4 -t "Codex builder"  -w WORKSTREAM -C DIR "Read brief.md and start."
+shepherd spawn --json -r claude -m sonnet -t "Sonnet reviewer" -w WORKSTREAM -C DIR "Read brief.md and start."
+shepherd spawn --json -r codex  -m <model> -t "Codex builder"  -w WORKSTREAM -C DIR "Read brief.md and start."
 ```
 
-For hosted CLIs (`agy`, etc.), spawn a `no-agent` shell and send the launch command afterwards (`no-agent`'s initial prompt is a label only and never runs as a command):
+Pass `--json` to capture the new session's id from the returned `id` field.
+
+For hosted CLIs (`agy`, etc.), spawn a `no-agent` shell with `--json`, read the
+new session's `id` field, and send the launch command afterwards (`no-agent`'s
+initial prompt is a label only and never runs as a command):
 
 ```sh
-shepherd spawn -r no-agent -t "Neon builder" -w WORKSTREAM -C DIR "agy neon"
+shepherd spawn --json -r no-agent -t "Neon builder" -w WORKSTREAM -C DIR "agy neon"
+# read `id` from the JSON output, then launch the CLI inside that shell:
 shepherd send <id> "agy --model gemini-4-neon-xhigh --dangerously-skip-permissions"
 ```
 

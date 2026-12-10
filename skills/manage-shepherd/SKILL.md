@@ -187,10 +187,11 @@ root, runners/models, tasks) before running `shepherd spawn`, then run:
 shepherd ws create X -C ~/code/app
 
 # 2. Spawn the Claude Sonnet session with a durable title (session-only model)
-shepherd spawn -r claude --model sonnet -t "Sonnet" -w X -C ~/code/app "Stand by for tasks in X."
+shepherd spawn --json -r claude --model sonnet -t "Sonnet" -w X -C ~/code/app "Stand by for tasks in X."
 
-# 3. Spawn a no-agent shell for agy Neon, then send the launch command
-shepherd spawn -r no-agent -t "Neon" -w X -C ~/code/app "agy neon"
+# 3. Spawn a no-agent shell for agy Neon with --json, read the `id` field, and send the launch command
+shepherd spawn --json -r no-agent -t "Neon" -w X -C ~/code/app "agy neon"
+# use the `id` field from the JSON response as <neon-id>:
 shepherd send <neon-id> "agy --model gemini-4-neon-xhigh --dangerously-skip-permissions"
 
 # 4. Peek the Neon pane and accept the trust-folder prompt if shown
