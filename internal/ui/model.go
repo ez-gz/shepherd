@@ -34,10 +34,6 @@ const (
 	ungroupedKey    = "workstream:ungrouped"
 	orphanedKey     = "workstream:orphaned"
 
-	// A reply inherits the runner and root of the session it targets, so the
-	// cycle keys have nothing to act on until the composer leaves reply mode.
-	replyTargetFixedNotice = "reply uses the target's runner and root · Esc to compose a new session"
-
 	// archiveChord archives the selected workstream. Every other letter in
 	// "archive" was already spoken for — a is line start, r rename, c quit,
 	// h backspace, i is Tab, e is line end — and v is the one that was free.
@@ -183,10 +179,14 @@ type Model struct {
 	inputColumn    int
 	inputColumnSet bool
 
-	// replyTarget is the session ID the composer commits to, pinned when the
-	// reply key is pressed rather than read from the cursor at commit time, so
-	// browsing the list while drafting cannot silently redirect the message.
-	// Empty means the composer starts a new session.
+	// composerMode selects reply (default) vs new-session mode when no organize
+	// edit owns the input bar.
+	composerMode composerMode
+
+	// replyTarget is the live session ID pinned when the user starts typing in
+	// reply mode, rather than read from the cursor at commit time, so the draft
+	// can never be silently redirected. Empty when unpinned (empty draft or
+	// typing with no live session selected).
 	replyTarget string
 
 	screen         screenKind
@@ -195,6 +195,7 @@ type Model struct {
 	helpOffset     int
 	resizeMode     bool
 	detailAdjust   int
+	splitAdjust    int
 
 	// markedSession is the session Ctrl-T pinned for a move. Selecting a
 	// workstream and pressing Ctrl-T again completes it. Exactly one session is
@@ -396,15 +397,20 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		// the composer prefix would keep naming a destination that is gone.
 		if m.composerEditTarget != "" && !m.composerEditTargetExists() {
 			m.cancelComposerEdit()
-			m.notice = "rename target is gone · composing a new session"
+			m.notice = "rename target is gone"
 		}
 		// A pinned target that died can no longer receive the draft, and leaving
 		// the prefix pointing at it would promise delivery the composer cannot
-		// keep. Drop back to new-session mode and say so once.
+		// keep. Release the pin and stay in reply mode so Enter cannot spawn a
+		// session by accident.
 		if m.replyTarget != "" {
 			if target, found := m.session(m.replyTarget); !found || !target.Alive() {
 				m.replyTarget = ""
-				m.notice = "reply target ended · composing a new session"
+				if len(m.input) > 0 {
+					m.notice = "reply target ended · Esc to discard draft"
+				} else {
+					m.notice = "reply target ended"
+				}
 			}
 		}
 		m.restoreSelection()
@@ -452,6 +458,8 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.busy = false
 		if message.session.ID != "" {
 			m.clearInput()
+			m.composerMode = composerModeReply
+			m.replyTarget = ""
 			m.selected = sessionRowKey(message.session)
 			m.confirmStop, m.confirmDelete, m.confirmArchive = "", "", ""
 		}
@@ -469,12 +477,11 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.clearInput()
-		// The pin exists to protect one message in flight, so a delivered reply
-		// consumes it. Holding the target past the send would aim the next Enter
-		// at a conversation the user is done with, and staying is the mode that
-		// needs the extra keystroke rather than leaving.
+		// A delivered reply releases its pin so navigation works freely again,
+		// while keeping the composer in reply mode for the next follow-up.
 		m.replyTarget = ""
-		m.notice = "message sent · " + format.ShortID(message.id) + " · composing a new session"
+		m.composerMode = composerModeReply
+		m.notice = "message sent · " + format.ShortID(message.id)
 		m.confirmStop, m.confirmDelete, m.confirmArchive = "", "", ""
 		return m, tea.Batch(m.requestSnapshot(), m.requestPreview(message.id))
 
@@ -724,35 +731,9 @@ func (m Model) handleKey(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	prompt := strings.TrimSpace(draft)
 	// The destination is chosen before typing and stays visible in the composer
 	// prefix, so these bindings only ever change or announce the destination.
-	// Enter alone commits, and it commits to whatever the prefix shows. While an
-	// organize edit owns the composer they are inert: the reply key defaults to
-	// Space, which has to stay typeable inside a workstream name.
-	if m.composerEdit == composerEditNone {
-		switch bindingStroke {
-		case m.settings.ReplyKey():
-			// Only an untouched composer is a mode switch; afterwards the key is
-			// ordinary text, which is what makes a leading space typeable at all.
-			if m.replyTarget == "" && len(m.input) == 0 {
-				return m.beginReply()
-			}
-		case m.settings.CycleRunnerKey():
-			if m.replyTarget != "" {
-				m.notice = replyTargetFixedNotice
-				return m, nil
-			}
-			m.backend = m.backend.Next()
-			m.notice = "new sessions use " + string(m.backend)
-			return m, nil
-		case m.settings.CycleRootKey():
-			if m.replyTarget != "" {
-				m.notice = replyTargetFixedNotice
-				return m, nil
-			}
-			if m.cycleSelectedRoot(1) {
-				m.notice = "launch root · " + format.CompactPath(m.launchRoot())
-			}
-			return m, nil
-		}
+	// Enter alone commits, and it commits to whatever the prefix shows.
+	if updated, cmd, handled := m.handleComposerModeKey(bindingStroke); handled {
+		return updated, cmd
 	}
 	if m.handleComposerShortcut(bindingStroke) {
 		m.notice = ""
@@ -804,25 +785,8 @@ func (m Model) handleKey(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.reorderSelection(1)
 
 	case "esc":
-		if m.composerEdit != composerEditNone {
-			m.cancelComposerEdit()
-			m.notice = "canceled · composing a new session"
-			return m, nil
-		}
-		// A reply releases in one press and takes its draft with it. Clearing the
-		// text first would leave a follow-up sitting in a composer now aimed at a
-		// new session, where the next Enter spawns a real one — the asymmetric
-		// mistake the pinned-destination model exists to prevent.
-		if m.replyTarget != "" {
-			m.replyTarget = ""
-			m.clearInput()
-			m.notice = "composing a new session"
-			return m, nil
-		}
-		if len(m.input) > 0 {
-			m.clearInput()
-			m.notice = "composer cleared"
-			return m, nil
+		if updated, cmd, handled := m.handleComposerEscape(); handled {
+			return updated, cmd
 		}
 		// Esc resets the cursor rather than quitting. Exiting on a stray Esc over
 		// an already-empty composer is too easy to do by accident, and Ctrl-C is
@@ -939,9 +903,12 @@ func (m Model) handleKey(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if prompt != "" {
 			return m.commitComposer(draft)
 		}
-		// An empty composer in reply mode keeps the pinned target, so Enter must
-		// not attach to whatever the cursor happens to sit on instead.
-		if m.replyTarget != "" {
+		// A pinned reply or non-empty whitespace draft must not fall through to
+		// attaching or collapsing the row underneath.
+		if m.replyTarget != "" || len(m.input) > 0 {
+			if m.inReplyMode() && m.replyTarget == "" {
+				m.errorText = m.noLiveReplyTargetError()
+			}
 			return m, nil
 		}
 		row, ok := m.selectedRow()
@@ -951,7 +918,7 @@ func (m Model) handleKey(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		selected, ok := m.selectedSession()
 		if !ok {
-			m.errorText = "type a task to start a session"
+			m.errorText = "select a session to attach, or press " + helpKeyLabel(m.settings.ReplyKey()) + " to start a new session"
 			return m, nil
 		}
 		if !selected.Available() {
@@ -987,7 +954,10 @@ func (m Model) handleKey(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 // message reaches the right session, but a list that scrolls underneath a reply
 // invites reading the wrong row's preview as the conversation being answered.
 func (m Model) selectionLocked() bool {
-	return m.replyTarget != "" || m.composerEdit != composerEditNone
+	if m.composerEdit != composerEditNone {
+		return true
+	}
+	return m.inReplyMode() && (m.replyTarget != "" || len(m.input) > 0)
 }
 
 func (m Model) reportSelectionLock() (tea.Model, tea.Cmd) {
@@ -995,36 +965,31 @@ func (m Model) reportSelectionLock() (tea.Model, tea.Cmd) {
 		m.notice = "finish with Enter or cancel with Esc to move again"
 		return m, nil
 	}
-	m.notice = "replying to " + format.ShortID(m.replyTarget) + " · Esc to compose a new session"
-	return m, nil
-}
-
-// beginReply pins the selected session as the composer's destination. The pin
-// is taken here, while the composer is still empty, so the message can only
-// ever reach the session named in the prefix the user typed under.
-func (m Model) beginReply() (tea.Model, tea.Cmd) {
-	selected, ok := m.selectedSession()
-	if !ok || !selected.Alive() {
-		m.errorText = "select a live session before replying"
+	if m.replyTarget != "" {
+		m.notice = "replying to " + format.ShortID(m.replyTarget) + " · clear draft or Esc to move again"
 		return m, nil
 	}
-	m.replyTarget = selected.ID
-	m.notice = "replying to " + format.ShortID(selected.ID) + " · Esc to compose a new session"
+	m.notice = "clear draft or Esc to move again"
 	return m, nil
 }
 
 // commitComposer routes the draft to the destination the composer has been
 // displaying, which is the whole point of choosing that destination up front.
+// Reply mode never falls through to spawning a new session.
 func (m Model) commitComposer(draft string) (tea.Model, tea.Cmd) {
-	if m.replyTarget == "" {
+	if m.inNewSessionMode() {
 		m.busy = true
 		m.notice = "starting " + string(m.backend) + "…"
 		return m, m.startCmd(draft)
 	}
+	if m.replyTarget == "" {
+		m.errorText = m.noLiveReplyTargetError()
+		return m, nil
+	}
 	target, ok := m.session(m.replyTarget)
 	if !ok || !target.Alive() {
 		m.replyTarget = ""
-		m.errorText = "reply target is no longer live · composing a new session"
+		m.errorText = "reply target is no longer live · Esc to discard draft"
 		return m, nil
 	}
 	m.busy = true
@@ -1443,6 +1408,7 @@ func (m Model) reorderSelection(delta int) (tea.Model, tea.Cmd) {
 func (m *Model) beginComposerEdit(mode composerEditMode, target, value string) {
 	m.composerEdit = mode
 	m.composerEditTarget = target
+	m.composerMode = composerModeReply
 	m.replyTarget = ""
 	m.markedSession = ""
 	m.input = splitGraphemes(inlineSafeText(value))
@@ -1454,6 +1420,8 @@ func (m *Model) beginComposerEdit(mode composerEditMode, target, value string) {
 func (m *Model) cancelComposerEdit() {
 	m.composerEdit = composerEditNone
 	m.composerEditTarget = ""
+	m.composerMode = composerModeReply
+	m.replyTarget = ""
 	m.composerRootSlot, m.composerRootOriginal, m.confirmRootRemoval = 0, "", ""
 	m.clearInput()
 }
@@ -1560,13 +1528,55 @@ func (m Model) View() tea.View {
 		view.WindowTitle = "shepherd · settings"
 		return view
 	}
-	sections := []string{m.renderHeader(), m.renderRule(), m.renderWorkstreams(), m.renderDetails(), m.renderComposer()}
+	sections := []string{m.renderHeader(), m.renderRule(), m.renderDashboardBody(), m.renderComposer()}
 	content := textStyle.MaxWidth(m.width).Render(strings.Join(sections, "\n"))
 	view := tea.NewView(clipPane(content, m.width, m.height))
 	view.AltScreen = true
 	view.MouseMode = tea.MouseModeCellMotion
 	view.WindowTitle = "shepherd · parallel agents"
 	return view
+}
+
+func (m Model) renderDashboardBody() string {
+	layout := m.dashboardLayout()
+	listLines := m.renderWorkstreamLines(layout.list.width, layout.list.height)
+	if !layout.split {
+		if layout.detail.height <= 0 {
+			return strings.Join(listLines, "\n")
+		}
+		detailLines := m.renderDetailLines(layout.detail.width, layout.detail.height)
+		return strings.Join(append(listLines, detailLines...), "\n")
+	}
+
+	detailLines := m.renderDetailLines(layout.detail.width, layout.detail.height)
+	divider := faintStyle.Render("│")
+	height := layout.list.height
+	rows := make([]string, height)
+	for index := 0; index < height; index++ {
+		left := ""
+		if index < len(listLines) {
+			left = listLines[index]
+		}
+		right := ""
+		if index < len(detailLines) {
+			right = detailLines[index]
+		}
+		// Clip and pad each pane independently so ANSI styles from one side
+		// cannot bleed across the vertical divider into the other.
+		rows[index] = fitPaneLine(left, layout.list.width) + divider + fitPaneLine(right, layout.detail.width)
+	}
+	return strings.Join(rows, "\n")
+}
+
+func fitPaneLine(value string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	clipped := truncateANSI(value, width)
+	if strings.ContainsRune(clipped, '\x1b') {
+		clipped += ansi.ResetStyle
+	}
+	return padANSI(clipped, width)
 }
 
 func (m Model) renderHeader() string {
@@ -1590,7 +1600,7 @@ func (m Model) renderHeader() string {
 	}
 	mode := "DASHBOARD"
 	if m.resizeMode {
-		mode += " · RESIZE"
+		mode += " · " + m.resizeHeaderLabel()
 	}
 	return m.renderModeHeader(mode, counts)
 }
@@ -1617,11 +1627,22 @@ func (m Model) renderRule() string {
 }
 
 func (m Model) renderWorkstreams() string {
-	height := m.listHeight()
+	layout := m.dashboardLayout()
+	return strings.Join(m.renderWorkstreamLines(layout.list.width, layout.list.height), "\n")
+}
+
+func (m Model) renderWorkstreamLines(width, height int) []string {
+	if height <= 0 {
+		return nil
+	}
 	rows := m.rows()
 	if len(rows) == 0 {
-		line := mutedStyle.Render("  No workstreams yet. Press Ctrl-N to create one.")
-		return line + strings.Repeat("\n", max(0, height-1))
+		lines := make([]string, height)
+		lines[0] = fitPaneLine(mutedStyle.Render("  No workstreams yet. Press Ctrl-N to create one."), width)
+		for index := 1; index < height; index++ {
+			lines[index] = ""
+		}
+		return lines
 	}
 	start := m.listViewportStart(rows)
 	end := min(len(rows), start+height)
@@ -1631,20 +1652,20 @@ func (m Model) renderWorkstreams() string {
 		selected := row.key == m.selected
 		switch row.kind {
 		case rowWorkstream, rowOrphanHeader:
-			lines = append(lines, m.renderWorkstreamRow(row, selected))
+			lines = append(lines, m.renderWorkstreamRow(row, selected, width))
 		case rowSession, rowOrphan:
 			if session, ok := m.session(row.sessionID); ok {
-				lines = append(lines, m.renderSessionRow(session, selected))
+				lines = append(lines, m.renderSessionRowAtWidth(session, selected, width))
 			}
 		}
 	}
 	for len(lines) < height {
 		lines = append(lines, "")
 	}
-	return strings.Join(lines, "\n")
+	return lines
 }
 
-func (m Model) renderWorkstreamRow(row listRow, selected bool) string {
+func (m Model) renderWorkstreamRow(row listRow, selected bool, width int) string {
 	name := "Ungrouped"
 	if row.kind == rowOrphanHeader {
 		name = "Orphaned tmux"
@@ -1685,12 +1706,14 @@ func (m Model) renderWorkstreamRow(row listRow, selected bool) string {
 	if activity != "" {
 		plain += "  " + activity
 	}
-	plain = padANSI(truncateANSI(plain, m.width), m.width)
+	plain = padANSI(truncateANSI(plain, width), width)
 	if selected {
 		return selectedStyle.Render(ansi.Strip(plain))
 	}
-	return marker + " " + faintStyle.Render(twist) + " " + lipgloss.NewStyle().Bold(true).Render(name) +
-		mutedStyle.Render(truncatePlain(strings.TrimPrefix(ansi.Strip(plain), marker+" "+twist+" "+name), max(0, m.width-lipgloss.Width(marker+" "+twist+" "+name))))
+	head := marker + " " + twist + " " + name
+	rendered := marker + " " + faintStyle.Render(twist) + " " + lipgloss.NewStyle().Bold(true).Render(name) +
+		mutedStyle.Render(truncatePlain(strings.TrimPrefix(ansi.Strip(plain), head), max(0, width-lipgloss.Width(head))))
+	return padANSI(truncateANSI(rendered, width), width)
 }
 
 const (
@@ -1699,11 +1722,15 @@ const (
 	// The root basename column is a fixed cost the summary pays for. Sixteen
 	// columns bought little that a basename needs and took the difference out
 	// of the one cell that carries content, so it is narrower here; the details
-	// pane below still shows the full path.
+	// pane still shows the full path.
 	rowRootWidth = 12
 )
 
 func (m Model) renderSessionRow(session control.Session, selected bool) string {
+	return m.renderSessionRowAtWidth(session, selected, m.listWidth())
+}
+
+func (m Model) renderSessionRowAtWidth(session control.Session, selected bool, width int) string {
 	icon, status := statusLabel(session)
 	iconStyle := mutedStyle
 	if session.Alive() {
@@ -1723,15 +1750,15 @@ func (m Model) renderSessionRow(session control.Session, selected bool) string {
 	if session.ID == m.markedSession {
 		mark, markStyle = "◆", noticeStyle
 	}
-	if m.width < sessionRowRichMinWidth {
+	if width < sessionRowRichMinWidth {
 		prefix := marker + " " + markStyle.Render(mark) + " " + iconStyle.Render(icon) + " "
-		if m.width >= sessionRowRunnerMinWidth {
+		if width >= sessionRowRunnerMinWidth {
 			prefix += padANSI(backendStyle(session.Backend).Render(string(session.Backend)), runnerWidth) + " "
 		}
 		prefix += padANSI(mutedStyle.Render(truncatePlain(status, 11)), 11) + " "
-		taskWidth := max(1, m.width-ansi.StringWidth(prefix))
+		taskWidth := max(1, width-ansi.StringWidth(prefix))
 		row := prefix + padPlain(m.sessionRowSummary(session, taskWidth), taskWidth)
-		row = padANSI(truncateANSI(row, m.width), m.width)
+		row = padANSI(truncateANSI(row, width), width)
 		if selected {
 			return selectedStyle.Render(ansi.Strip(row))
 		}
@@ -1744,11 +1771,11 @@ func (m Model) renderSessionRow(session control.Session, selected bool) string {
 	// more rendered "23h59" instead of "23h59m".
 	fixedWidth := 44
 	path := ""
-	if m.width >= 96 {
+	if width >= 96 {
 		path = truncatePlain(format.OneLine(filepath.Base(session.Root)), rowRootWidth)
 		fixedWidth += rowRootWidth + 2
 	}
-	taskWidth := max(1, m.width-fixedWidth)
+	taskWidth := max(1, width-fixedWidth)
 	task := m.sessionRowSummary(session, taskWidth)
 	row := marker + " " + markStyle.Render(mark) + " " + iconStyle.Render(icon) + " " +
 		padANSI(backendStyle(session.Backend).Render(string(session.Backend)), runnerWidth) + " " +
@@ -1759,7 +1786,7 @@ func (m Model) renderSessionRow(session control.Session, selected bool) string {
 		row += "  " + padANSI(mutedStyle.Render(path), rowRootWidth)
 	}
 	row += "  " + padANSI(mutedStyle.Render(format.Duration(session.RuntimeDuration(time.Now()))), 7)
-	row = padANSI(truncateANSI(row, m.width), m.width)
+	row = padANSI(truncateANSI(row, width), width)
 	if selected {
 		return selectedStyle.Render(ansi.Strip(row))
 	}
@@ -1767,43 +1794,52 @@ func (m Model) renderSessionRow(session control.Session, selected bool) string {
 }
 
 func (m Model) renderDetails() string {
-	height := m.detailHeight()
-	if height <= 0 {
-		return ""
+	layout := m.dashboardLayout()
+	return strings.Join(m.renderDetailLines(layout.detail.width, layout.detail.height), "\n")
+}
+
+func (m Model) renderDetailLines(width, height int) []string {
+	if height <= 0 || width <= 0 {
+		return nil
+	}
+	empty := func() []string {
+		lines := make([]string, height)
+		return lines
 	}
 	row, ok := m.selectedRow()
 	if !ok {
-		return strings.Repeat("\n", height)
+		return empty()
 	}
 	if row.kind == rowWorkstream || row.kind == rowOrphanHeader {
-		return m.renderWorkstreamDetails(row, height)
+		return m.renderWorkstreamDetailLines(row, width, height)
 	}
 	selected, ok := m.session(row.sessionID)
 	if !ok {
-		return strings.Repeat("\n", height)
+		return empty()
 	}
-	width := max(10, m.width-2)
+	contentWidth := max(1, width-2)
+	metaWidth := max(1, width-8)
 	statusIcon, status := statusLabel(selected)
 	header := " " + backendStyle(selected.Backend).Render(string(selected.Backend)) +
 		"  " + selectedKeyHint.Render(format.ShortID(selected.ID)) + "  " + statusIcon + " " + status +
 		"  " + mutedStyle.Render(format.Duration(selected.RuntimeDuration(time.Now())))
-	lines := []string{truncateANSI(header, m.width)}
+	lines := []string{truncateANSI(header, width)}
 	if len(lines) < height {
-		lines = append(lines, mutedStyle.Render(" title ")+truncatePlain(m.sessionDisplayTitle(selected), max(8, width-7)))
+		lines = append(lines, mutedStyle.Render(" title ")+truncatePlain(m.sessionDisplayTitle(selected), metaWidth))
 	}
 	if detail := m.sessionSecondaryDetail(selected); detail != "" && len(lines) < height {
-		lines = append(lines, mutedStyle.Render("       ")+truncatePlain(detail, max(8, width-7)))
+		lines = append(lines, mutedStyle.Render("       ")+truncatePlain(detail, metaWidth))
 	}
 	if strings.TrimSpace(selected.Record.Title) != "" && strings.TrimSpace(selected.LastUserMessage) != "" && len(lines) < height {
 		initial := "initial task · " + format.OneLine(selected.Prompt)
-		lines = append(lines, mutedStyle.Render("       ")+truncatePlain(initial, max(8, width-7)))
+		lines = append(lines, mutedStyle.Render("       ")+truncatePlain(initial, metaWidth))
 	}
 	if len(lines) < height {
 		path := selected.Root
 		if selected.Runtime != nil && selected.Runtime.CurrentPath != "" {
 			path = selected.Runtime.CurrentPath
 		}
-		lines = append(lines, mutedStyle.Render(" cwd   ")+truncatePlain(format.OneLine(format.CompactPath(path)), max(8, width-7)))
+		lines = append(lines, mutedStyle.Render(" cwd   ")+truncatePlain(format.OneLine(format.CompactPath(path)), metaWidth))
 	}
 	if len(lines) < height {
 		container := m.workstreamName(selected.WorkstreamID)
@@ -1813,10 +1849,10 @@ func (m Model) renderDetails() string {
 		} else if selected.Runtime != nil && !selected.Runtime.LastActivityAt.IsZero() {
 			state += " · terminal activity " + format.RelativeTime(selected.Runtime.LastActivityAt, time.Now())
 		}
-		lines = append(lines, mutedStyle.Render(" state ")+truncatePlain(state, max(8, width-7)))
+		lines = append(lines, mutedStyle.Render(" state ")+truncatePlain(state, metaWidth))
 	}
 	if len(lines) < height {
-		lines = append(lines, faintStyle.Render(" "+strings.Repeat("─", max(1, m.width-2))))
+		lines = append(lines, faintStyle.Render(" "+strings.Repeat("─", contentWidth)))
 	}
 	outputRoom := height - len(lines)
 	if outputRoom > 0 {
@@ -1826,7 +1862,7 @@ func (m Model) renderDetails() string {
 		} else if m.previewID != selected.ID {
 			preview = "loading terminal preview…"
 		}
-		previewLines := wrapLines(format.Sanitize(preview), width)
+		previewLines := wrapLines(format.Sanitize(preview), contentWidth)
 		if len(previewLines) == 0 {
 			previewLines = []string{"terminal preview is empty"}
 		}
@@ -1834,16 +1870,19 @@ func (m Model) renderDetails() string {
 			previewLines = previewLines[len(previewLines)-outputRoom:]
 		}
 		for _, line := range previewLines {
-			lines = append(lines, " "+truncatePlain(line, width))
+			lines = append(lines, " "+truncatePlain(line, contentWidth))
 		}
 	}
 	for len(lines) < height {
 		lines = append(lines, "")
 	}
-	return strings.Join(lines[:min(len(lines), height)], "\n")
+	for index := range lines {
+		lines[index] = truncateANSI(lines[index], width)
+	}
+	return lines[:height]
 }
 
-func (m Model) renderWorkstreamDetails(row listRow, height int) string {
+func (m Model) renderWorkstreamDetailLines(row listRow, width, height int) []string {
 	name := "Ungrouped"
 	description := "Durable sessions without a workstream."
 	if row.kind == rowOrphanHeader {
@@ -1866,34 +1905,40 @@ func (m Model) renderWorkstreamDetails(row listRow, height int) string {
 	}
 	lines := []string{" " + lipgloss.NewStyle().Bold(true).Render(name) + mutedStyle.Render(fmt.Sprintf("  %d live · %d total", live, len(sessions)))}
 	if height > 1 {
-		lines = append(lines, mutedStyle.Render(" about ")+truncatePlain(description, max(1, m.width-8)))
+		lines = append(lines, mutedStyle.Render(" about ")+truncatePlain(description, max(1, width-8)))
 	}
 	if height > 2 {
-		lines = append(lines, mutedStyle.Render(" root  ")+truncatePlain(format.CompactPath(m.launchRoot()), max(1, m.width-8)))
+		lines = append(lines, mutedStyle.Render(" root  ")+truncatePlain(format.CompactPath(m.launchRoot()), max(1, width-8)))
 	}
 	// The remaining rows are the workstream's own notes and files, which is the
 	// context a workstream row has to offer in the slot a session row fills with
 	// its terminal preview.
 	if item, ok := m.selectedWorkstreamContext(); ok && height > len(lines) {
-		lines = append(lines, m.renderWorkstreamArtifacts(item, height-len(lines))...)
+		lines = append(lines, m.renderWorkstreamArtifacts(item, width, height-len(lines))...)
 	}
 	for len(lines) < height {
 		lines = append(lines, "")
 	}
-	return strings.Join(lines[:height], "\n")
+	for index := range lines {
+		lines[index] = truncateANSI(lines[index], width)
+	}
+	return lines[:height]
 }
 
 func (m Model) renderComposer() string {
 	prefix := m.composerPrefix()
 	composer := strings.Join(m.renderComposerInput(prefix), "\n")
 	// The chords are named as a family rather than spelled out. Five verbs plus
-	// four launch bindings does not fit a terminal width anyone uses, and the
+	// launch bindings does not fit a terminal width anyone uses, and the
 	// pointer to full help is the one part that must never be the bit truncated.
-	help := fmt.Sprintf("Enter start · %s reply · %s runner · %s root · Ctrl-N/R/T/O/V organize · ? help",
-		helpKeyLabel(m.settings.ReplyKey()), helpKeyLabel(m.settings.CycleRunnerKey()),
-		helpKeyLabel(m.settings.CycleRootKey()))
-	if m.replyTarget != "" {
-		help = "Enter send · Esc compose a new session · Shift-Enter newline · Ctrl-G resize · ? help"
+	help := fmt.Sprintf("Type reply · %s new session · Enter attach · Ctrl-N/R/T/O/V organize · ? help",
+		helpKeyLabel(m.settings.ReplyKey()))
+	if m.inNewSessionMode() {
+		help = fmt.Sprintf("Enter start · %s/Esc reply · %s runner · %s root · Ctrl-N/R/T/O/V organize · ? help",
+			helpKeyLabel(m.settings.ReplyKey()), helpKeyLabel(m.settings.CycleRunnerKey()),
+			helpKeyLabel(m.settings.CycleRootKey()))
+	} else if m.replyTarget != "" || len(m.input) > 0 {
+		help = "Enter send · Esc discard draft · Shift-Enter newline · Ctrl-G resize · ? help"
 	}
 	if m.markedSession != "" {
 		help = "◆ " + format.ShortID(m.markedSession) + " marked · select a workstream and press Ctrl-T · Esc cancels"
@@ -1902,7 +1947,7 @@ func (m Model) renderComposer() string {
 		help = "Enter saves · Esc cancels"
 	}
 	if m.resizeMode {
-		help = "RESIZE · ↑ bigger snapshot · ↓ more sessions · PgUp/PgDn faster · r reset · Ctrl-G/Esc done"
+		help = m.resizeFooterHint()
 	}
 	message := help
 	style := mutedStyle
@@ -1915,7 +1960,7 @@ func (m Model) renderComposer() string {
 }
 
 // composerPrefix names the destination Enter will commit to. It is the only
-// thing distinguishing a new session from a reply, so it has to read as a
+// thing distinguishing a reply from a new session, so it has to read as a
 // different bar rather than a subtle variation on the same one.
 func (m Model) composerPrefix() string {
 	// An organize edit is one more destination rather than a separate input, so
@@ -1927,19 +1972,8 @@ func (m Model) composerPrefix() string {
 		}
 		return noticeStyle.Bold(true).Render(text)
 	}
-	if m.replyTarget != "" {
-		target, found := m.session(m.replyTarget)
-		label := format.ShortID(m.replyTarget)
-		style := mutedStyle.Bold(true)
-		if found {
-			label += " · " + m.sessionDisplayTitle(target)
-			style = backendStyle(target.Backend).Bold(true)
-		}
-		text := "↳ reply " + label + " › "
-		if lipgloss.Width(text) > max(1, m.width-8) {
-			text = truncatePlain(text, max(4, m.width-8))
-		}
-		return style.Render(text)
+	if m.inReplyMode() {
+		return m.replyComposerPrefix()
 	}
 	contextLabel := m.workstreamName(m.launchWorkstreamID()) + " · " + format.CompactPath(m.launchRoot())
 	prefixText := string(m.backend) + " · " + contextLabel + " › "
@@ -1948,6 +1982,21 @@ func (m Model) composerPrefix() string {
 		prefixText = string(m.backend) + " · " + contextLabel + " › "
 	}
 	return backendStyle(m.backend).Bold(true).Render(prefixText)
+}
+
+func (m Model) replyComposerPrefix() string {
+	var text string
+	style := mutedStyle.Bold(true)
+	if target, ok := m.activeReplyTarget(); ok {
+		text = "↳ reply " + format.ShortID(target.ID) + " · " + m.sessionDisplayTitle(target) + " › "
+		style = backendStyle(target.Backend).Bold(true)
+	} else {
+		text = fmt.Sprintf("↳ reply · no live session selected — %s for new session", helpKeyLabel(m.settings.ReplyKey()))
+	}
+	if lipgloss.Width(text) > max(1, m.width) {
+		text = truncatePlain(text, max(1, m.width))
+	}
+	return style.Render(text)
 }
 
 func (m Model) renderSettings() string {
@@ -1969,8 +2018,8 @@ func (m Model) settingsLines() []string {
 		m.automaticTitleSettingsLine(),
 		"", lipgloss.NewStyle().Bold(true).Render(" composer keys"),
 		mutedStyle.Render(" commit ") + "Enter sends to the destination shown in the composer",
-		mutedStyle.Render(" empty  ") + helpKeyLabel(m.settings.ReplyKey()) + " reply to selection",
-		mutedStyle.Render(" any    ") + helpKeyLabel(m.settings.CycleRunnerKey()) + " cycle runner · " + helpKeyLabel(m.settings.CycleRootKey()) + " cycle root",
+		mutedStyle.Render(" empty  ") + helpKeyLabel(m.settings.ReplyKey()) + " new session composer (toggle with reply)",
+		mutedStyle.Render(" new    ") + helpKeyLabel(m.settings.CycleRunnerKey()) + " cycle runner · " + helpKeyLabel(m.settings.CycleRootKey()) + " cycle root",
 		"", lipgloss.NewStyle().Bold(true).Render(" launch commands"),
 	}
 	for _, backend := range []shepherd.Backend{shepherd.BackendCodex, shepherd.BackendClaude} {
@@ -2261,11 +2310,15 @@ func (m *Model) insertText(value string) {
 	if len(inserted) == 0 {
 		return
 	}
+	wasEmpty := len(m.input) == 0
 	tail := append([]string(nil), m.input[m.inputCursor:]...)
 	m.input = append(m.input[:m.inputCursor], inserted...)
 	m.input = append(m.input, tail...)
 	m.inputCursor += len(inserted)
 	m.resetInputColumn()
+	if wasEmpty {
+		m.pinReplyTarget()
+	}
 }
 
 func (m *Model) deletePreviousWord() {
@@ -2276,6 +2329,7 @@ func (m *Model) deletePreviousWord() {
 	m.input = append(m.input[:start], m.input[m.inputCursor:]...)
 	m.inputCursor = start
 	m.resetInputColumn()
+	m.releaseReplyPinIfEmpty()
 }
 
 func (m *Model) clearInput() {

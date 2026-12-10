@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/ez-gz/shepherd/internal/shepherd"
 	"github.com/ez-gz/shepherd/internal/workstream"
@@ -51,6 +52,8 @@ type Action interface{ commandAction() }
 type StartAction struct {
 	Backend shepherd.Backend
 	Prompt  string
+	Model   string
+	Title   string
 	Root    string
 }
 
@@ -93,9 +96,18 @@ func (RegisterConversationAction) commandAction() {}
 type SendAction struct {
 	SessionID string
 	Message   string
+	NoEnter   bool
 }
 
 func (SendAction) commandAction() {}
+
+type SendKeysAction struct {
+	SessionID string
+	Keys      []string
+	Delay     time.Duration
+}
+
+func (SendKeysAction) commandAction() {}
 
 type StopAction struct{ SessionID string }
 
@@ -300,13 +312,22 @@ func validateActionScope(command Command) error {
 	// A resume is a start: either scope is meaningful, because the scope names
 	// where the new session lands.
 	case StartAction:
-		return shepherd.ValidateInteractivePayload("prompt", action.Prompt)
+		if err := shepherd.ValidateInteractivePayload("prompt", action.Prompt); err != nil {
+			return err
+		}
+		if action.Model != "" {
+			return shepherd.ValidateModel(action.Backend, action.Model)
+		}
+		return nil
 	case ResumeSessionAction:
 		return shepherd.ValidateInteractivePayload("prompt", action.Prompt)
 	case ForkSessionAction:
 		return shepherd.ValidateInteractivePayload("prompt", action.Prompt)
 	case SendAction:
 		return shepherd.ValidateInteractivePayload("message", action.Message)
+	case SendKeysAction:
+		_, err := shepherd.ValidateKeys(action.Keys, action.Delay)
+		return err
 	case StopAction, DeleteSessionAction, SetSessionTitleAction,
 		RegisterConversationAction:
 		return nil

@@ -12,11 +12,12 @@ func TestInstructionsCarryTheWholeDashboardRoundTrip(t *testing.T) {
 	instructions := strings.Join(strings.Fields(Instructions), " ")
 	required := []string{
 		"`Ctrl-b`, release both keys, then press `d`",
-		"With `Quickstart` selected and the composer empty, press `Space`",
+		"With `Quickstart` selected, confirm the prefix already shows `↳ reply …`",
 		"type `I made it back`, and press `Enter`",
-		"automatically clears the composer and releases the reply",
+		"automatically clears the composer, releases the pin, and keeps the composer in reply mode",
 		"Do **not** press `Esc`",
 		"Press `Enter` with the empty composer to attach to it again",
+		"`Space` on an empty composer switches to the new-session composer",
 	}
 	for _, text := range required {
 		if !strings.Contains(instructions, text) {
@@ -28,6 +29,9 @@ func TestInstructionsCarryTheWholeDashboardRoundTrip(t *testing.T) {
 		"Press `Esc` to leave reply mode",
 		"reattach with `Esc` followed by `Enter`",
 		"`Ctrl-C`, or `Esc` with an empty composer",
+		"press `Space`. Confirm the prefix changes",
+		"`Space` aims one reply",
+		"returns to new-session composition",
 	} {
 		if strings.Contains(instructions, obsolete) {
 			t.Errorf("Quickstart instructions still contain obsolete advice %q", obsolete)

@@ -31,9 +31,9 @@ var boundChords = []string{
 	// Organizing, which reads the selected row for its noun.
 	"ctrl+n", "ctrl+o", "ctrl+r", "ctrl+t", archiveChord, "shift+down", "shift+up",
 
-	// Moving the selection, and paging the help and settings viewports.
+	// Moving the selection, paging viewports, and faster horizontal resize.
 	"alt+down", "alt+up", "down", "end", "home", "left", "meta+down", "meta+up",
-	"pgdown", "pgup", "right", "up",
+	"pgdown", "pgup", "right", "shift+left", "shift+right", "up",
 
 	// Committing, and the settings screen's own two letters.
 	"enter", "e", "r",

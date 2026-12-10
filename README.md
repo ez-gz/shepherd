@@ -6,13 +6,18 @@ into durable workstreams, lets you send follow-ups, and hands your terminal
 directly to the native agent UI when you attach.
 
 You can operate Shepherd yourself or ask an LLM to operate it through the same
-guarded CLI. Shepherd packages an agent contract and command skill in its home
-directory so a native coding agent can organize workstreams and sessions,
-maintain notes and artifacts, and report state on your behalf.
+guarded CLI. Shepherd packages an agent contract and focused skills in its home
+directory (`manage-shepherd` for operating Shepherd and `shepherd-delegate` for
+agent-to-agent coordination) so a native coding agent can organize workstreams
+and sessions, maintain notes and artifacts, and coordinate worker sessions on
+your behalf.
 
 Tmux remains the runtime supervisor and the coding-agent CLIs remain the native
 runners. Shepherd adds a small durable organization layer without introducing a
 daemon, manager agent, task graph, or replacement execution engine.
+
+<!-- demo-video -->
+*Demo video coming soon — side-by-side preview split, reply-first composer, and multi-agent workstreams.*
 
 ## Nouns
 
@@ -109,11 +114,12 @@ first project workstream.
 The guide's first lesson is a complete round trip. Press `Ctrl-b`, release both
 keys, then press `d`; `shepherd quickstart` opens the dashboard with the guide
 selected. `Up` and `Down` select rows, and empty `Enter` attaches the selected
-session. To reply before reattaching, press `Space` on the empty composer, type
-the message, and press `Enter`. A successful reply automatically returns the
-composer to new-session mode—do not press `Esc`, because an otherwise empty
-`Esc` parks the selection on Ungrouped. Press empty `Enter` to re-enter the
-still-selected Quickstart session.
+session. Because reply is the default composer mode, typing a message and
+pressing `Enter` sends it directly to the selected live session; clearing the
+draft or letting the send finish unlocks navigation again. Do not press `Esc`
+on an already-empty reply composer, because that parks the selection on
+Ungrouped. Press empty `Enter` to re-enter the still-selected Quickstart
+session.
 
 The tour then creates an outcome-oriented workstream, writes sample notes,
 handoff, and QA files into its artifact directory so their dashboard rendering
@@ -131,23 +137,26 @@ shepherd
 ```
 
 The composer is always ready, and it picks its destination *before* you type
-rather than when you commit. An empty composer starts a new session; `Space`
-aims it at the selected live session and pins that target. Either way the
-prefix names where the text is going and `Enter` sends it there, so the commit
-key never depends on remembering which one you meant:
+rather than when you commit. Reply is the default mode: while the draft is
+empty, the prefix follows whichever live session is selected (`↳ reply <id> · <title>`)
+and navigation stays free. The first character you type (or paste) pins that
+session and locks navigation until the message sends, the draft is cleared back
+to empty, or `Esc` discards it. Press `Space` on an empty composer to switch to
+the new-session composer; press `Space` again or `Esc` while empty to return to
+reply mode. Reply mode never falls through to spawning a new session:
 
 | Action | Result |
 | --- | --- |
-| Type a task or label, then `Enter` | Start the chosen Codex, Claude, or `no-agent` session |
-| `Space` with an empty composer | Aim the composer at the selected live session; the prefix becomes `↳ reply …` |
-| Type a message, then `Enter` | Send it to the pinned session. The selection is held there while you draft, so the pane below keeps showing the conversation you are answering. Once it lands, the composer returns to composing a new session — press `Space` again to follow up |
-| `Esc` while replying | Return to composing a new session, discarding the draft with it so the next `Enter` cannot spawn a session from a follow-up |
+| Type a message, then `Enter` | Pin the selected live session on the first keystroke and send the reply on `Enter`. Navigation stays locked until the send finishes, you backspace the draft empty, or press `Esc`. If no live session is selected, `Enter` refuses with an error and spawns nothing |
+| `Space` with an empty composer | Switch to the new-session composer (the prefix shows runner, workstream, and root). Press `Space` or `Esc` while empty to return to reply mode; once text is typed, `Space` is ordinary text |
+| Type a task in new-session mode, then `Enter` | Start the chosen Codex, Claude, or `no-agent` session and return to reply mode |
+| `Esc` while drafting a reply | Discard the draft and release the pin, staying in reply mode |
 | `Shift-Enter` | Insert a newline; `Ctrl-J` is the fallback for terminals that cannot distinguish shifted Enter |
 | `Option-Left` / `Option-Right` | Move by word; `Option-Delete` deletes the previous word |
 | `Command-Left` / `Command-Right` | Move to the start or end of the logical line |
 | `Command-Up` / `Command-Down` | Move to the start or end of the whole draft |
-| `Tab` | Cycle Codex → Claude → `no-agent`, with or without composer text |
-| `Shift-Tab` | Cycle the selected workstream's explicit roots, with or without composer text |
+| `Tab` | In new-session mode, cycle Codex → Claude → `no-agent`, with or without composer text |
+| `Shift-Tab` | In new-session mode, cycle the selected workstream's explicit roots, with or without composer text |
 | `F1`, or `?` with an empty composer | Open scrollable help, including the noun glossary and current composer keys |
 | `Ctrl-S` or `F2` | Open settings; `e` edits JSON, `r` reloads, `Esc` returns |
 | `F3` | Re-read sessions, the terminal preview, and the selected workstream's notes and files |
@@ -160,15 +169,15 @@ key never depends on remembering which one you meant:
 | `Option-Up` / `Option-Down` | Jump the selection to the previous or next workstream, passing over the sessions between |
 | Click a dashboard row | Select it without attaching or performing an organizing action; click its disclosure triangle to collapse or expand a workstream |
 | Wheel over the dashboard list, settings, or help | Move that viewport; mouse input never commits composer text or confirms a destructive action |
-| `Ctrl-G` | Enter resize mode; `Up` grows the lower pane, `Down` shows more sessions, `r` resets, and `Esc` exits |
+| `Ctrl-G` | Enter resize mode; `Left` / `Right` move the vertical divider (`Shift-Left`/`Shift-Right` or `PgUp`/`PgDn` faster), `r` resets, and `Ctrl-G`/`Enter`/`Esc` exits. Narrow terminals stack the panes and use `Up` / `Down` |
 | `Enter` on a workstream | Collapse or expand its sessions |
-| `Enter` on a session | Attach its native terminal; inactive while replying, so it cannot attach to a row other than the pinned target |
+| `Enter` on a session | Attach its native terminal when the composer is empty |
 | `Ctrl-\` or `Ctrl-b d` while attached | Detach back to Shepherd |
 | Drag while attached | Select and copy through tmux, independent of which runner owns the pane |
 | `Shift-drag` while attached | Bypass tmux and select with the terminal, crossing panes and taking whole lines; iTerm2 uses `Option` for this |
 | `Ctrl-b [` while attached | Enter keyboard copy mode; move to the start, press `Space`, extend the selection, and press `Enter` to copy; `Esc` exits |
 | `Ctrl-X` twice | Stop/remove a present runtime; once no pane remains, press twice again to delete its durable record |
-| `Esc` | Leave a reply and discard its draft, then clear the composer, then release a move mark, then select Ungrouped |
+| `Esc` | Cancel an organize edit (returning to reply mode), discard a reply draft and release its pin, clear a new-session draft or return an empty new-session composer to reply mode, then release a move mark, then select Ungrouped |
 | `Ctrl-C` | Quit the dashboard; `Esc` never quits |
 
 The terminal application decides whether macOS modifier chords reach a TUI.
@@ -213,7 +222,7 @@ then an optional ephemeral automatic title, otherwise a one-line initial task,
 followed after `↳` by what the session is doing. The two halves get separate
 width budgets, so a long title cannot crowd the second out and a narrow row
 drops it rather than showing a fragment of it. Rows omit the label that names
-the field — twenty columns the text itself can use — and the details pane below
+the field — twenty columns the text itself can use — and the details pane
 still spells it out.
 
 That second half is a real status line, not a restatement of what you typed:
@@ -252,14 +261,17 @@ and retains an interrupted pending launch when its original socket is unknown.
 The same primitives are available without the TUI:
 
 ```sh
-shepherd spawn -r claude -C ~/code/project "Investigate the flaky test"
-shepherd spawn -r codex -C ~/code/project -w "Core" "Implement the fix"
-shepherd spawn -r no-agent -C ~/code/project "scratch shell"
+shepherd spawn -r claude -m sonnet -t "Sonnet reviewer" -C ~/code/project "Investigate the flaky test"
+shepherd spawn -r codex -m <model> -C ~/code/project -w "Core" "Implement the fix"
+shepherd spawn -r no-agent -t "Shell" -C ~/code/project "scratch shell"
 shepherd list
 shepherd send a1b2c3 "Also check whether the retry hides the root cause"
+shepherd send --no-enter a1b2c3 "/model"
+shepherd keys a1b2c3 Down Enter
 shepherd list --json
 shepherd spawn --json -r codex -C ~/code/project "Machine-readable launch"
 shepherd send --json a1b2c3 "Machine-readable delivery result"
+shepherd keys --json a1b2c3 Enter
 shepherd attach a1b2c3
 shepherd stop a1b2c3
 ```
@@ -366,10 +378,12 @@ Shepherd's state. Shepherd writes the instructions for one into `~/.shepherd`:
 
 ```text
 ~/.shepherd/
-  AGENTS.md                       operating contract, read by Codex and Claude
-  CLAUDE.md                       pointer to AGENTS.md
-  QUICKSTART.md                   interactive first-use guide read by Claude
-  skills/manage-shepherd/SKILL.md   the full command reference
+  AGENTS.md                             operating contract, read by Codex and Claude
+  CLAUDE.md                             pointer to AGENTS.md
+  QUICKSTART.md                         interactive first-use guide read by Claude
+  skills/manage-shepherd/SKILL.md       operating Shepherd state, dashboard, and user requests
+  skills/shepherd-delegate/SKILL.md     agent-to-agent delegation, briefs, tags, keys, and unsticking
+  skills/shepherd-delegate/RUNNERS.md   per-runner quirks and picker mechanics (Codex, Claude, hosted CLIs)
 ```
 
 A new installation is also seeded with one workstream named `shepherd-managers`,
@@ -399,8 +413,9 @@ move those three sessions into it", "register ~/code/api-client as a root",
 "what's running right now?" — instead of remembering which key does it.
 
 Those files are installed on first run and are **never overwritten**, so house
-rules you add to `AGENTS.md` survive upgrades. `shepherd init --force` refreshes them
-from a newer binary.
+rules you add to `AGENTS.md` survive upgrades. Missing files added in newer
+releases install automatically; `shepherd init` lists any existing files that
+differ from the current binary, and `shepherd init --force` refreshes them.
 
 The pilot is an ordinary agent with a shell, not a privileged one. It acts as
 you, through the same CLI and the same command plane, and holds no grant of any
@@ -453,12 +468,15 @@ than bare letters. That is the whole reason a separate organizer view existed;
 folding the verbs into chords removed the view and the second set of keys with
 it.
 
-The read-only lower pane follows the selection: a workstream shows a bounded
-`notes.md` preview and a shallow tree of its artifact directory, and a session
-shows its terminal preview instead. A session resolves to its parent
-workstream, so moving between a group and its members costs no extra read.
-Press `Ctrl-G` to enter resize mode, then `Up` to grow the lower pane, `Down`
-to expose more sessions, or `r` to restore automatic sizing.
+The read-only preview pane sits to the right of the session list (or below it
+on narrow terminals under 100 columns) and follows the selection: a workstream
+shows a bounded `notes.md` preview and a shallow tree of its artifact directory,
+and a session shows its terminal preview instead. A session resolves to its
+parent workstream, so moving between a group and its members costs no extra
+read. Press `Ctrl-G` to enter resize mode, then `Left` / `Right`
+(`Shift-Left`/`Shift-Right` or `PgUp`/`PgDn` faster) to move the vertical
+divider, `Up` / `Down` when stacked on narrow terminals, or `r` to restore
+automatic sizing.
 Rendering context does not change domain state, inspect registered repository
 roots, or modify files. The preview is cached against the selected workstream,
 so it reads when the selection lands somewhere new and costs nothing while the
@@ -471,7 +489,8 @@ workstream keeps at least one root, root edits never rewrite historical session
 records or touch the filesystem, and archiving keeps all durable sessions,
 stops no runtime, and moves their memberships to Ungrouped.
 
-The composer always shows its exact workstream and launch root. A workstream may
+When composing a new session, the composer always shows its exact workstream and
+launch root. A workstream may
 contain sessions launched from several registered roots, but membership never
 implicitly adds a root.
 
@@ -527,9 +546,10 @@ task arguments Shepherd adds. Callers select a runner, while the controller's
 trusted config-backed resolver loads and resolves its argv immediately before
 launch; a command action cannot supply arbitrary runner argv. The three
 `composer_keys` fields may be omitted to keep the defaults shown above.
-`reply` aims the empty composer at the selected session; `cycle_runner` and
-`cycle_root` act whether or not the composer has text. All three are live at
-once, so they may not share a key.
+`reply` toggles an empty composer between reply mode and the new-session
+composer (the JSON field keeps the name `reply` for config compatibility);
+`cycle_runner` and `cycle_root` act in new-session mode whether or not the
+composer has text. All three are live at once, so they may not share a key.
 `Enter` is the single commit key and is not configurable — that is what keeps
 the destination the one the composer displays.
 

@@ -116,9 +116,24 @@ func TestMouseCannotRedirectPinnedComposer(t *testing.T) {
 	if !ok {
 		t.Fatal("fixture row is not a session")
 	}
-	model.replyTarget = selected.ID
 
+	// Empty reply mode allows free mouse selection.
 	updated, _ := model.Update(tea.MouseClickMsg(tea.Mouse{X: 10, Y: dashboardListTop + 2, Button: tea.MouseLeft}))
+	model = updated.(Model)
+	if model.selected != rows[2].key {
+		t.Fatalf("empty reply mode blocked mouse click: got %q, want %q", model.selected, rows[2].key)
+	}
+
+	// Typing a character pins the selection and locks mouse navigation.
+	model.selected = rows[1].key
+	model.restoreSelection()
+	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: 'h', Text: "h"}))
+	model = updated.(Model)
+	if model.replyTarget != selected.ID {
+		t.Fatalf("first keystroke did not pin %q: %q", selected.ID, model.replyTarget)
+	}
+
+	updated, _ = model.Update(tea.MouseClickMsg(tea.Mouse{X: 10, Y: dashboardListTop + 2, Button: tea.MouseLeft}))
 	model = updated.(Model)
 	if model.selected != rows[1].key || !strings.Contains(model.notice, "replying to") {
 		t.Fatalf("pinned click selected=%q notice=%q", model.selected, model.notice)
@@ -136,6 +151,91 @@ func TestPointerGestureDisarmsDestructiveConfirmations(t *testing.T) {
 	if model.confirmStop != "" || model.confirmDelete != "" || model.confirmArchive != "" {
 		t.Fatalf("mouse left confirmations armed: stop=%q delete=%q archive=%q",
 			model.confirmStop, model.confirmDelete, model.confirmArchive)
+	}
+}
+
+func TestMouseHitTestingInSplitLayout(t *testing.T) {
+	model, _ := mouseTestModel(t)
+	model.width, model.height = 120, 24
+	layout := model.dashboardLayout()
+	if !layout.split {
+		t.Fatal("120-column test fixture is not in split layout")
+	}
+	rows := model.rows()
+
+	// Click in the left pane selects the row.
+	updated, _ := model.Update(tea.MouseClickMsg(tea.Mouse{X: layout.list.width - 1, Y: dashboardListTop + 2, Button: tea.MouseLeft}))
+	model = updated.(Model)
+	if model.selected != rows[2].key {
+		t.Fatalf("left-pane click selected %q, want %q", model.selected, rows[2].key)
+	}
+
+	// Clicking the vertical divider or the right preview pane must not change selection.
+	for _, x := range []int{layout.divider, layout.detail.x, layout.detail.x + 10} {
+		updated, _ = model.Update(tea.MouseClickMsg(tea.Mouse{X: x, Y: dashboardListTop + 1, Button: tea.MouseLeft}))
+		model = updated.(Model)
+		if model.selected != rows[2].key {
+			t.Fatalf("click at x=%d (outside list width %d) changed selection to %q", x, layout.list.width, model.selected)
+		}
+	}
+
+	// Wheel over the right preview pane or divider does not scroll the list;
+	// wheel over the left pane does.
+	before := model.cursor
+	for _, x := range []int{layout.divider, layout.detail.x + 5} {
+		updated, _ = model.Update(tea.MouseWheelMsg(tea.Mouse{X: x, Y: dashboardListTop + 1, Button: tea.MouseWheelUp}))
+		model = updated.(Model)
+		if model.cursor != before {
+			t.Fatalf("wheel at x=%d moved list cursor from %d to %d", x, before, model.cursor)
+		}
+	}
+	updated, _ = model.Update(tea.MouseWheelMsg(tea.Mouse{X: 10, Y: dashboardListTop + 1, Button: tea.MouseWheelUp}))
+	model = updated.(Model)
+	if model.cursor >= before {
+		t.Fatalf("left-pane wheel did not scroll list up from %d (got %d)", before, model.cursor)
+	}
+
+	// Disclosure click in split layout toggles collapse at column 2.
+	updated, _ = model.Update(tea.MouseClickMsg(tea.Mouse{X: 2, Y: dashboardListTop, Button: tea.MouseLeft}))
+	model = updated.(Model)
+	if !model.collapsed[rows[0].key] {
+		t.Fatal("disclosure triangle click in split layout did not collapse workstream")
+	}
+}
+
+func TestMouseHitTestingFollowsResizedSplitAndStackedDetails(t *testing.T) {
+	// Resizing the split moves the hit boundary with the divider.
+	split, _ := mouseTestModel(t)
+	split.width, split.height = 120, 24
+	rows := split.rows()
+	beforeDivider := split.dashboardLayout().divider
+	split.resizeSplit(splitResizeFastStep)
+	if split.dashboardLayout().divider <= beforeDivider {
+		t.Fatal("resizeSplit did not grow the left pane")
+	}
+	updated, _ := split.Update(tea.MouseClickMsg(tea.Mouse{X: beforeDivider + 1, Y: dashboardListTop + 1, Button: tea.MouseLeft}))
+	split = updated.(Model)
+	if split.selected != rows[1].key {
+		t.Fatalf("click inside widened list pane selected %q, want %q", split.selected, rows[1].key)
+	}
+
+	// In narrow stacked layout, clicks and wheel over the lower details pane are ignored.
+	stacked, _ := mouseTestModel(t)
+	stacked.width, stacked.height = 80, 24
+	stackedLayout := stacked.dashboardLayout()
+	if stackedLayout.split || stackedLayout.detail.height <= 0 {
+		t.Fatalf("expected narrow stacked layout with visible details, got %+v", stackedLayout)
+	}
+	initial := stacked.selected
+	updated, _ = stacked.Update(tea.MouseClickMsg(tea.Mouse{X: 10, Y: stackedLayout.detail.y, Button: tea.MouseLeft}))
+	stacked = updated.(Model)
+	if stacked.selected != initial {
+		t.Fatalf("click in stacked details pane changed selection to %q", stacked.selected)
+	}
+	updated, _ = stacked.Update(tea.MouseWheelMsg(tea.Mouse{X: 10, Y: stackedLayout.detail.y, Button: tea.MouseWheelDown}))
+	stacked = updated.(Model)
+	if stacked.selected != initial {
+		t.Fatalf("wheel in stacked details pane changed selection to %q", stacked.selected)
 	}
 }
 

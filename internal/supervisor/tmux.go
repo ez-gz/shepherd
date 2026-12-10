@@ -457,6 +457,11 @@ func (t *Tmux) Start(ctx context.Context, request shepherd.StartRequest) (shephe
 	if _, err := shepherd.ParseBackend(string(request.Backend)); err != nil {
 		return shepherd.Session{}, err
 	}
+	if request.Model != "" {
+		if err := shepherd.ValidateModel(request.Backend, request.Model); err != nil {
+			return shepherd.Session{}, err
+		}
+	}
 	var command []string
 	if request.Backend != shepherd.BackendNoAgent {
 		var err error
@@ -482,7 +487,11 @@ func (t *Tmux) Start(ctx context.Context, request shepherd.StartRequest) (shephe
 
 	id := request.ID
 	name := "shepherd-" + id
-	title := titleFor(request.Prompt, id)
+	titleSource := request.Prompt
+	if strings.TrimSpace(request.Title) != "" {
+		titleSource = request.Title
+	}
+	title := titleFor(titleSource, id)
 	started := time.Now()
 	newSession := []string{
 		"new-session", "-d", "-P", "-F", "#{pane_id}",
@@ -499,6 +508,7 @@ func (t *Tmux) Start(ctx context.Context, request shepherd.StartRequest) (shephe
 			t.executable, "__agent", string(request.Backend),
 			runner.Encode(request.Prompt), runner.Encode(title), encodedCommand,
 			runner.Encode(request.Resume), forkArgument(request.Fork),
+			runner.Encode(request.Model),
 		)
 	}
 	commands := [][]string{
@@ -549,28 +559,23 @@ func forkArgument(fork bool) string {
 }
 
 func (t *Tmux) Send(ctx context.Context, session shepherd.Session, message string) error {
-	if strings.TrimSpace(message) == "" {
+	return t.sendMessage(ctx, session, message, true)
+}
+
+func (t *Tmux) SendNoEnter(ctx context.Context, session shepherd.Session, message string) error {
+	return t.sendMessage(ctx, session, message, false)
+}
+
+func (t *Tmux) sendMessage(ctx context.Context, session shepherd.Session, message string, submit bool) error {
+	if (submit && strings.TrimSpace(message) == "") || (!submit && message == "") {
 		return errors.New("message cannot be empty")
 	}
 	if err := shepherd.ValidateInteractivePayload("message", message); err != nil {
 		return err
 	}
-	current, err := t.Find(ctx, session.ID)
+	current, err := t.requireInteractiveTarget(ctx, session)
 	if err != nil {
 		return err
-	}
-	if !current.Alive() {
-		return fmt.Errorf("session %s has exited", format.ShortID(current.ID))
-	}
-	if current.Degraded() {
-		return fmt.Errorf("session %s metadata is degraded: %s; attach or stop it instead of injecting input",
-			format.ShortID(current.ID), current.ObservationError)
-	}
-	if current.PaneInMode {
-		return fmt.Errorf("session %s is in a tmux mode; attach and leave that mode before sending", format.ShortID(current.ID))
-	}
-	if current.InputDisabled {
-		return fmt.Errorf("session %s has tmux input disabled", format.ShortID(current.ID))
 	}
 
 	bufferID, err := randomToken()
@@ -587,6 +592,9 @@ func (t *Tmux) Send(ctx context.Context, session shepherd.Session, message strin
 		_, _ = t.run(context.Background(), nil, "delete-buffer", "-b", bufferName)
 		return fmt.Errorf("paste message: %w", err)
 	}
+	if !submit {
+		return nil
+	}
 	if _, err := t.run(ctx, nil, "send-keys", "-t", current.PaneID, "Enter"); err != nil {
 		return fmt.Errorf("submit message: %w", err)
 	}
@@ -596,6 +604,63 @@ func (t *Tmux) Send(ctx context.Context, session shepherd.Session, message strin
 		_, _ = t.run(ctx, nil, "set-option", "-t", current.Name, "@shepherd_last_user_message", runner.Encode(preview))
 	}
 	return nil
+}
+
+// SendKeys delivers validated named keys, control chords, or single characters
+// to a live pane under the same safety refusals as Send. Key presses are UI
+// navigation rather than a routed prompt, so they never overwrite the session's
+// latest-message brief.
+func (t *Tmux) SendKeys(ctx context.Context, session shepherd.Session, keys []string, delay time.Duration) error {
+	specs, err := shepherd.ValidateKeys(keys, delay)
+	if err != nil {
+		return err
+	}
+	current, err := t.requireInteractiveTarget(ctx, session)
+	if err != nil {
+		return err
+	}
+	for index, spec := range specs {
+		if index > 0 && delay > 0 {
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+		}
+		if spec.Literal {
+			if _, err := t.run(ctx, nil, "send-keys", "-l", "-t", current.PaneID, "--", spec.TmuxName); err != nil {
+				return fmt.Errorf("send key %q: %w", spec.Input, err)
+			}
+			continue
+		}
+		if _, err := t.run(ctx, nil, "send-keys", "-t", current.PaneID, spec.TmuxName); err != nil {
+			return fmt.Errorf("send key %q: %w", spec.Input, err)
+		}
+	}
+	return nil
+}
+
+func (t *Tmux) requireInteractiveTarget(ctx context.Context, session shepherd.Session) (shepherd.Session, error) {
+	current, err := t.Find(ctx, session.ID)
+	if err != nil {
+		return shepherd.Session{}, err
+	}
+	if !current.Alive() {
+		return shepherd.Session{}, fmt.Errorf("session %s has exited", format.ShortID(current.ID))
+	}
+	if current.Degraded() {
+		return shepherd.Session{}, fmt.Errorf("session %s metadata is degraded: %s; attach or stop it instead of injecting input",
+			format.ShortID(current.ID), current.ObservationError)
+	}
+	if current.PaneInMode {
+		return shepherd.Session{}, fmt.Errorf("session %s is in a tmux mode; attach and leave that mode before sending", format.ShortID(current.ID))
+	}
+	if current.InputDisabled {
+		return shepherd.Session{}, fmt.Errorf("session %s has tmux input disabled", format.ShortID(current.ID))
+	}
+	return current, nil
 }
 
 func (t *Tmux) Capture(ctx context.Context, session shepherd.Session, lines int) (string, error) {
@@ -1047,7 +1112,7 @@ func currentEnvironmentNames(serverEnvironment string) []string {
 }
 
 func safeEnvironmentName(value string) bool {
-	if !validEnvironmentName(value) {
+	if !validEnvironmentName(value) || runner.IsNestingEnvVar(value) {
 		return false
 	}
 	switch value {

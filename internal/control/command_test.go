@@ -184,3 +184,76 @@ func TestCommandRejectsOversizedInteractivePayloads(t *testing.T) {
 		}
 	}
 }
+
+func TestSendKeysAndSendNoEnterCrossCommandBoundary(t *testing.T) {
+	id := "018f0000-0000-4000-8000-000000000079"
+	var gotKeys []string
+	var gotDelay time.Duration
+	var gotNoEnter bool
+	var gotMessage string
+	supervisor := &fakeSupervisor{
+		sessions: []shepherd.Session{{ID: id, Name: "shepherd-" + id, PaneID: "%1", Status: shepherd.StatusLive}},
+		send: func(_ shepherd.Session, message string, noEnter bool) error {
+			gotMessage, gotNoEnter = message, noEnter
+			return nil
+		},
+		sendKeys: func(_ shepherd.Session, keys []string, delay time.Duration) error {
+			gotKeys, gotDelay = append([]string(nil), keys...), delay
+			return nil
+		},
+	}
+	controller := New(supervisor, newMemoryRepository(t.TempDir()), "shepherd-test")
+	if err := controller.SendNoEnter(context.Background(), id, "/model"); err != nil {
+		t.Fatalf("SendNoEnter: %v", err)
+	}
+	if gotMessage != "/model" || !gotNoEnter {
+		t.Fatalf("SendNoEnter forwarded message=%q noEnter=%v", gotMessage, gotNoEnter)
+	}
+	if err := controller.SendKeys(context.Background(), id, []string{"Down", "Enter"}, 50*time.Millisecond); err != nil {
+		t.Fatalf("SendKeys: %v", err)
+	}
+	if !slices.Equal(gotKeys, []string{"Down", "Enter"}) || gotDelay != 50*time.Millisecond {
+		t.Fatalf("SendKeys forwarded keys=%v delay=%v", gotKeys, gotDelay)
+	}
+	if err := controller.SendKeys(context.Background(), id, []string{"not-a-key"}, 0); err == nil {
+		t.Fatal("SendKeys accepted an invalid key name")
+	}
+}
+
+func TestStartWithModelAndTitlePersistsTitleAndForwardsModel(t *testing.T) {
+	root := t.TempDir()
+	repository := newMemoryRepository(root)
+	var launched shepherd.StartRequest
+	supervisor := &fakeSupervisor{
+		start: func(request shepherd.StartRequest) (shepherd.Session, error) {
+			launched = request
+			return shepherd.Session{
+				ID: request.ID, Name: "shepherd-" + request.ID, Backend: request.Backend,
+				Prompt: request.Prompt, Root: request.Root, Status: shepherd.StatusLive,
+				StartedAt: time.Now(),
+			}, nil
+		},
+	}
+	controller := New(supervisor, repository, "shepherd-test")
+	session, err := controller.Start(context.Background(), StartRequest{
+		Backend: shepherd.BackendClaude,
+		Prompt:  "review PR",
+		Model:   "sonnet",
+		Title:   "Sonnet reviewer",
+		Root:    root,
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if launched.Model != "sonnet" || launched.Title != "Sonnet reviewer" {
+		t.Fatalf("supervisor launch = model %q title %q", launched.Model, launched.Title)
+	}
+	if session.Record.Title != "Sonnet reviewer" {
+		t.Fatalf("durable title = %q, want %q", session.Record.Title, "Sonnet reviewer")
+	}
+	if _, err := controller.Start(context.Background(), StartRequest{
+		Backend: shepherd.BackendNoAgent, Prompt: "shell", Model: "sonnet", Root: root,
+	}); err == nil || !strings.Contains(err.Error(), "no-agent") {
+		t.Fatalf("no-agent --model error = %v, want refusal", err)
+	}
+}

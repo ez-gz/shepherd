@@ -176,6 +176,25 @@ func TestInteractivePayloadLimitPrecedesTmuxIO(t *testing.T) {
 	if err := manager.Send(t.Context(), shepherd.Session{ID: "018f0000-0000-4000-8000-000000000000"}, tooLarge); err == nil || !strings.Contains(err.Error(), "maximum") {
 		t.Fatalf("oversized send error = %v", err)
 	}
+	if err := manager.SendNoEnter(t.Context(), shepherd.Session{ID: "018f0000-0000-4000-8000-000000000000"}, tooLarge); err == nil || !strings.Contains(err.Error(), "maximum") {
+		t.Fatalf("oversized send --no-enter error = %v", err)
+	}
+	if err := manager.SendKeys(t.Context(), shepherd.Session{ID: "018f0000-0000-4000-8000-000000000000"}, []string{"not-a-key"}, 0); err == nil || !strings.Contains(err.Error(), "unknown key") {
+		t.Fatalf("invalid keys error = %v", err)
+	}
+}
+
+func TestSafeEnvironmentNameExcludesRunnerNestingMarkers(t *testing.T) {
+	for _, name := range runner.NestingEnvVars {
+		if safeEnvironmentName(name) {
+			t.Errorf("safeEnvironmentName(%q) = true, want false", name)
+		}
+	}
+	for _, keep := range []string{"ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "OPENAI_API_KEY"} {
+		if !safeEnvironmentName(keep) {
+			t.Errorf("safeEnvironmentName(%q) = false, want true", keep)
+		}
+	}
 }
 
 func exitCodePointer(code int) *int { return &code }

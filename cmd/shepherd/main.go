@@ -49,11 +49,15 @@ func main() {
 		return
 	}
 	if len(os.Args) > 1 && os.Args[1] == "__agent" {
-		if len(os.Args) != 8 {
+		if len(os.Args) != 8 && len(os.Args) != 9 {
 			fmt.Fprintln(os.Stderr, "shepherd: invalid internal runner invocation")
 			os.Exit(2)
 		}
-		if err := runner.ExecEncoded(os.Args[2], os.Args[3], os.Args[4], os.Args[5], os.Args[6], os.Args[7]); err != nil {
+		encodedModel := ""
+		if len(os.Args) == 9 {
+			encodedModel = os.Args[8]
+		}
+		if err := runner.ExecEncoded(os.Args[2], os.Args[3], os.Args[4], os.Args[5], os.Args[6], os.Args[7], encodedModel); err != nil {
 			fmt.Fprintln(os.Stderr, "shepherd:", err)
 			os.Exit(127)
 		}
@@ -133,6 +137,8 @@ func (a *app) run(args []string) error {
 		return a.runSpawn(args[1:])
 	case "send":
 		return a.runSend(args[1:])
+	case "keys":
+		return a.runKeys(args[1:])
 	case "attach":
 		return a.runAttach(args[1:])
 	case "stop", "rm":
@@ -352,6 +358,10 @@ func (a *app) runSpawn(args []string) error {
 	flags.StringVar(root, "C", *root, "agent working directory")
 	runnerValue := flags.String("runner", string(settings.DefaultRunner), "runner: codex, claude, or no-agent")
 	flags.StringVar(runnerValue, "r", *runnerValue, "runner: codex, claude, or no-agent")
+	model := flags.String("model", "", "session-only model override for native runners")
+	flags.StringVar(model, "m", "", "session-only model override for native runners")
+	title := flags.String("title", "", "durable session title")
+	flags.StringVar(title, "t", "", "durable session title")
 	socket := flags.String("socket", defaultSocket(), "private tmux socket name")
 	workstreamQuery := flags.String("workstream", "", "workstream name or id (default: Ungrouped)")
 	flags.StringVar(workstreamQuery, "w", *workstreamQuery, "workstream name or id (default: Ungrouped)")
@@ -359,13 +369,30 @@ func (a *app) runSpawn(args []string) error {
 	if err := parseAnywhere(flags, args); err != nil {
 		return err
 	}
+	modelSet, titleSet := false, false
+	flags.Visit(func(visited *flag.Flag) {
+		switch visited.Name {
+		case "model", "m":
+			modelSet = true
+		case "title", "t":
+			titleSet = true
+		}
+	})
 	prompt := strings.TrimSpace(strings.Join(flags.Args(), " "))
 	if prompt == "" {
-		return errors.New("usage: shepherd spawn [-r codex|claude|no-agent] [-C dir] <task-or-label>; put -- before a task that starts with a dash")
+		return errors.New("usage: shepherd spawn [-r codex|claude|no-agent] [-m model] [-t title] [-C dir] [-w workstream] <task-or-label>; put -- before a task that starts with a dash")
 	}
 	backend, err := shepherd.ParseBackend(*runnerValue)
 	if err != nil {
 		return err
+	}
+	if modelSet {
+		if err := shepherd.ValidateModel(backend, *model); err != nil {
+			return err
+		}
+	}
+	if titleSet && strings.TrimSpace(*title) == "" {
+		return errors.New("title cannot be empty")
 	}
 	controller, err := a.dial(*socket)
 	if err != nil {
@@ -385,7 +412,7 @@ func (a *app) runSpawn(args []string) error {
 		}
 	}
 	session, err := controller.Start(ctx, control.StartRequest{
-		Backend: backend, Prompt: prompt, Root: *root, WorkstreamID: workstreamID,
+		Backend: backend, Prompt: prompt, Model: *model, Title: *title, Root: *root, WorkstreamID: workstreamID,
 	})
 	if err != nil {
 		return err
@@ -395,10 +422,17 @@ func (a *app) runSpawn(args []string) error {
 		name = session.Runtime.Name
 	}
 	if *jsonOutput {
-		return writeJSON(a.out, map[string]any{
+		payload := map[string]any{
 			"id": session.ID, "runner": session.Backend, "state": cliStatus(session),
 			"workstream_id": session.WorkstreamID, "runtime_name": name, "root": session.Root,
-		})
+		}
+		if session.Record.Title != "" {
+			payload["title"] = session.Record.Title
+		}
+		if *model != "" {
+			payload["model"] = *model
+		}
+		return writeJSON(a.out, payload)
 	}
 	fmt.Fprintf(a.out, "started %s %s (%s)\n", session.Backend, format.ShortID(session.ID), name)
 	return nil
@@ -445,12 +479,13 @@ func (a *app) runList(args []string) error {
 func (a *app) runSend(args []string) error {
 	flags := a.newFlagSet("shepherd send")
 	socket := flags.String("socket", defaultSocket(), "private tmux socket name")
+	noEnter := flags.Bool("no-enter", false, "paste literal text without submitting Enter")
 	jsonOutput := flags.Bool("json", false, "write a machine-readable result")
 	if err := parseAnywhere(flags, args); err != nil {
 		return err
 	}
 	if flags.NArg() < 2 {
-		return errors.New("usage: shepherd send <session-id> <message>; put -- before a message that starts with a dash")
+		return errors.New("usage: shepherd send [--no-enter] <session-id> <message>; put -- before a message that starts with a dash")
 	}
 	controller, err := a.dial(*socket)
 	if err != nil {
@@ -462,13 +497,60 @@ func (a *app) runSend(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := controller.Send(ctx, session.ID, strings.Join(flags.Args()[1:], " ")); err != nil {
+	message := strings.Join(flags.Args()[1:], " ")
+	if *noEnter {
+		err = controller.SendNoEnter(ctx, session.ID, message)
+	} else {
+		err = controller.Send(ctx, session.ID, message)
+	}
+	if err != nil {
 		return err
 	}
 	if *jsonOutput {
-		return writeJSON(a.out, map[string]any{"session_id": session.ID, "status": "sent"})
+		return writeJSON(a.out, map[string]any{"session_id": session.ID, "status": "sent", "no_enter": *noEnter})
 	}
 	fmt.Fprintln(a.out, "sent to", format.ShortID(session.ID))
+	return nil
+}
+
+func (a *app) runKeys(args []string) error {
+	flags := a.newFlagSet("shepherd keys")
+	socket := flags.String("socket", defaultSocket(), "private tmux socket name")
+	delayMS := flags.Int("delay", 0, "milliseconds to pause between keys")
+	jsonOutput := flags.Bool("json", false, "write a machine-readable result")
+	if err := parseAnywhere(flags, args); err != nil {
+		return err
+	}
+	if flags.NArg() < 2 {
+		return errors.New("usage: shepherd keys [--delay ms] <session-id> <key...>")
+	}
+	delay := time.Duration(*delayMS) * time.Millisecond
+	specs, err := shepherd.ValidateKeys(flags.Args()[1:], delay)
+	if err != nil {
+		return err
+	}
+	controller, err := a.dial(*socket)
+	if err != nil {
+		return err
+	}
+	normalized := make([]string, len(specs))
+	for index, spec := range specs {
+		normalized[index] = spec.Input
+	}
+	timeout := 8*time.Second + time.Duration(len(specs))*delay
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	session, err := controller.Find(ctx, flags.Arg(0))
+	if err != nil {
+		return err
+	}
+	if err := controller.SendKeys(ctx, session.ID, normalized, delay); err != nil {
+		return err
+	}
+	if *jsonOutput {
+		return writeJSON(a.out, map[string]any{"session_id": session.ID, "keys": normalized, "status": "sent"})
+	}
+	fmt.Fprintf(a.out, "sent %d key(s) to %s\n", len(normalized), format.ShortID(session.ID))
 	return nil
 }
 
@@ -785,10 +867,13 @@ Usage:
   shepherd [--runner codex|claude|no-agent] [-C DIR]
                                         open the dashboard
   shepherd quickstart                    launch Claude in ~/.shepherd for an agent-guided tour
-  shepherd spawn [--json] [-r RUNNER] [-C DIR] [-w WORKSTREAM] LABEL
+  shepherd spawn [--json] [-r RUNNER] [-m MODEL] [-t TITLE] [-C DIR] [-w WORKSTREAM] LABEL
                                         start a session without the dashboard
   shepherd list [--json]                      list sessions
-  shepherd send [--json] ID MESSAGE           send a follow-up through tmux
+  shepherd send [--no-enter] [--json] ID MESSAGE
+                                        send literal text through tmux (with or without Enter)
+  shepherd keys [--delay MS] [--json] ID KEY...
+                                        send named keys or control chords through tmux
   shepherd attach ID                          enter the native agent terminal
   shepherd peek ID [--lines N]                print the pane's current frame
   shepherd history ID [--last N] [--json]     print what the runner recorded happened
@@ -821,8 +906,8 @@ Pilot:
 Workstreams and sessions accept a full id, an id prefix, or a workstream name.
 
 Dashboard:
-  Enter             send the draft where the composer prefix says it goes
-  Empty Space       aim the composer at the selected live session
+  Enter             send the draft where the composer prefix says it goes (default: reply)
+  Empty Space       switch between reply and new-session composer
   Shift-Enter       insert a composer newline (Ctrl-J fallback)
   Option-←/→        move by word; Option-Delete deletes a word
   Command-←/→       move to logical line start/end
@@ -833,8 +918,8 @@ Dashboard:
   Ctrl-S / F2       open settings (e edits JSON, r reloads)
   F3                re-read sessions, preview, and the selected notes/files
   Up / Down         select a session; move draft lines when multiline
-  Ctrl-G            resize snapshot/context with Up/Down; r resets
-  Empty Enter       collapse a workstream or attach a session (not while replying)
+  Ctrl-G            resize snapshot/context with Left/Right (Up/Down narrow); r resets
+  Empty Enter       collapse a workstream or attach a session
   Ctrl-N            create a workstream, named through the composer
   Ctrl-R            rename a workstream or edit/clear a session title
   Ctrl-T            mark a session; Ctrl-T on a workstream moves or adopts it
@@ -842,7 +927,7 @@ Dashboard:
   Ctrl-b d          detach the native terminal back to shepherd
   Ctrl-\            alternate one-chord detach shortcut
   Ctrl-X twice      stop runtime; repeat once pane-free to delete record
-  Esc               leave a reply, clear the composer, then select Ungrouped
+  Esc               discard draft, return to reply mode, or select Ungrouped
   Ctrl-C            quit the dashboard; Esc never quits
 
 Composer bindings are configurable in JSON and shown in settings/help.

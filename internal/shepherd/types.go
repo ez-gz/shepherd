@@ -2,10 +2,12 @@ package shepherd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Backend identifies a native coding-agent CLI.
@@ -26,6 +28,28 @@ const MaxInteractivePayloadBytes = 64 << 10
 func ValidateInteractivePayload(kind, value string) error {
 	if len([]byte(value)) > MaxInteractivePayloadBytes {
 		return fmt.Errorf("%s is %d bytes; maximum is %d bytes", kind, len([]byte(value)), MaxInteractivePayloadBytes)
+	}
+	return nil
+}
+
+// ValidateModel checks a session-scoped --model override before launch.
+// Refusing empty values, leading dashes, whitespace, and control characters
+// keeps model names single argv tokens and prevents flag smuggling.
+func ValidateModel(backend Backend, value string) error {
+	if value == "" {
+		return errors.New("model cannot be empty")
+	}
+	if strings.HasPrefix(value, "-") {
+		return fmt.Errorf("model %q cannot start with '-'", value)
+	}
+	if strings.IndexFunc(value, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
+		return fmt.Errorf("model %q cannot contain whitespace or control characters", value)
+	}
+	if err := ValidateInteractivePayload("model", value); err != nil {
+		return err
+	}
+	if backend == BackendNoAgent {
+		return errors.New("runner no-agent does not accept --model; pass model flags to the command launched inside the shell")
 	}
 	return nil
 }
@@ -119,7 +143,11 @@ type StartRequest struct {
 	ID      string
 	Backend Backend
 	Prompt  string
-	Root    string
+	// Title is an optional durable human title used to name the runtime when set.
+	Title string
+	// Model is an optional session-scoped model override passed to native runners.
+	Model string
+	Root  string
 	// Command is an argv prefix for agent backends. The executable is the first
 	// element and fixed flags follow it. Supervisor implementations append the
 	// runner-specific task/session arguments without invoking a shell. It is
@@ -147,6 +175,8 @@ type Supervisor interface {
 	RuntimeExists(context.Context, string, string) (bool, error)
 	Start(context.Context, StartRequest) (Session, error)
 	Send(context.Context, Session, string) error
+	SendNoEnter(context.Context, Session, string) error
+	SendKeys(context.Context, Session, []string, time.Duration) error
 	Capture(context.Context, Session, int) (string, error)
 	Stop(context.Context, Session) error
 	AttachCommand(Session) *exec.Cmd

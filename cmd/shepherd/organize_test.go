@@ -206,6 +206,68 @@ func TestPilotDocsInstallModeIsPrivate(t *testing.T) {
 	}
 }
 
+func TestInitInstallsNewSkillsAndReportsOutdatedFilesWithoutOverwriting(t *testing.T) {
+	base := t.TempDir()
+	homeDir := filepath.Join(base, ".shepherd")
+	t.Setenv("HOME", base)
+	t.Setenv("SHEPHERD_HOME", homeDir)
+
+	// Simulate an older installation that already has AGENTS.md and manage-shepherd,
+	// before shepherd-delegate existed.
+	if err := os.MkdirAll(filepath.Join(homeDir, "skills", "manage-shepherd"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(homeDir, "AGENTS.md"), []byte("older agents\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(homeDir, "skills", "manage-shepherd", "SKILL.md"), []byte("older skill\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	h := newHarness(t)
+	if err := h.app.run([]string{"init"}); err != nil {
+		t.Fatalf("shepherd init: %v", err)
+	}
+	output := h.out.String()
+	for _, want := range []string{
+		filepath.Join("skills", "shepherd-delegate", "SKILL.md"),
+		filepath.Join("skills", "shepherd-delegate", "RUNNERS.md"),
+		"outdated instructions",
+		"--force",
+		"AGENTS.md",
+	} {
+		if !strings.Contains(output, want) {
+			t.Errorf("shepherd init output missing %q:\n%s", want, output)
+		}
+	}
+	// Existing edited files remain untouched without --force.
+	if data, err := os.ReadFile(filepath.Join(homeDir, "AGENTS.md")); err != nil || string(data) != "older agents\n" {
+		t.Fatalf("AGENTS.md was overwritten without --force: %q (err=%v)", data, err)
+	}
+	// New delegate skill files were installed automatically at 0600.
+	for _, rel := range []string{
+		filepath.Join("skills", "shepherd-delegate", "SKILL.md"),
+		filepath.Join("skills", "shepherd-delegate", "RUNNERS.md"),
+	} {
+		info, err := os.Stat(filepath.Join(homeDir, rel))
+		if err != nil {
+			t.Fatalf("expected %s to be installed: %v", rel, err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Fatalf("%s mode = %o, want 600", rel, info.Mode().Perm())
+		}
+	}
+
+	// Running with --force refreshes all files and clears outdated warnings.
+	h.out.Reset()
+	if err := h.app.run([]string{"init", "--force"}); err != nil {
+		t.Fatalf("shepherd init --force: %v", err)
+	}
+	if outdated := outdatedPilotDocs(homeDir); len(outdated) != 0 {
+		t.Fatalf("files remained outdated after --force: %v", outdated)
+	}
+}
+
 // A title or workstream name may legitimately begin with a dash. It must reach
 // the command as text rather than being re-read as an unknown flag.
 func TestParseAnywhereKeepsDashLeadingPositionals(t *testing.T) {

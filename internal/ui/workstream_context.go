@@ -92,18 +92,18 @@ func (m *Model) acceptArtifactContext(message artifactContextMsg) {
 // renderWorkstreamArtifacts fills the dashboard's detail pane for a selected
 // workstream. It is the same slot a session row uses for its terminal preview:
 // one pane showing context for whichever noun the cursor is on.
-func (m Model) renderWorkstreamArtifacts(item workstream.Workstream, height int) []string {
-	if height <= 0 {
+func (m Model) renderWorkstreamArtifacts(item workstream.Workstream, width, height int) []string {
+	if height <= 0 || width <= 0 {
 		return nil
 	}
 	key := artifactContextKey(item)
 	loadedKey := m.artifactContext.snapshot.WorkstreamID + "\x00" + m.artifactContext.snapshot.ArtifactDir
 	if loadedKey != key {
-		return fitContextLines([]string{mutedStyle.Render(" Loading notes and files…")}, height, m.width)
+		return fitContextLines([]string{mutedStyle.Render(" Loading notes and files…")}, height, width)
 	}
 	if height == 1 {
 		summary := artifactContextSummary(m.artifactContext.snapshot)
-		return []string{mutedStyle.Render(" " + truncatePlain(summary, max(1, m.width-1)))}
+		return []string{mutedStyle.Render(" " + truncatePlain(summary, max(1, width-1)))}
 	}
 
 	notesHeight := 1
@@ -112,16 +112,16 @@ func (m Model) renderWorkstreamArtifacts(item workstream.Workstream, height int)
 		// for files, while allowing enough notes to be genuinely useful.
 		notesHeight = min(height-3, max(2, (height-2)*2/5))
 	}
-	lines := renderArtifactNotes(m.artifactContext.snapshot, m.width, notesHeight)
+	lines := renderArtifactNotes(m.artifactContext.snapshot, width, notesHeight)
 
 	filesHeight := max(1, height-len(lines))
 	filesLabel := " FILES " + format.OneLine(format.CompactPath(item.ArtifactDir))
-	lines = append(lines, mutedStyle.Render(truncatePlain(filesLabel, m.width)))
+	lines = append(lines, mutedStyle.Render(truncatePlain(filesLabel, width)))
 	filesHeight--
 	if filesHeight > 0 {
-		lines = append(lines, renderArtifactTree(m.artifactContext.snapshot, m.width, filesHeight)...)
+		lines = append(lines, renderArtifactTree(m.artifactContext.snapshot, width, filesHeight)...)
 	}
-	return fitContextLines(lines, height, m.width)
+	return fitContextLines(lines, height, width)
 }
 
 func renderArtifactNotes(snapshot artifactContextSnapshot, width, height int) []string {

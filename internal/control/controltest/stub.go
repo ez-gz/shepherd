@@ -37,6 +37,8 @@ type Stub struct {
 	ForkSessionFunc          func(context.Context, string, string) (control.Session, error)
 	RegisterConversationFunc func(context.Context, string) (workstream.Conversation, error)
 	SendFunc                 func(context.Context, string, string) error
+	SendNoEnterFunc          func(context.Context, string, string) error
+	SendKeysFunc             func(context.Context, string, []string, time.Duration) error
 	CaptureFunc              func(context.Context, string, int) (string, error)
 	StopFunc                 func(context.Context, string) error
 	DeleteSessionFunc        func(context.Context, string) error
@@ -110,6 +112,20 @@ func (s *Stub) RegisterConversation(ctx context.Context, id string) (workstream.
 func (s *Stub) Send(ctx context.Context, id, message string) error {
 	if s.SendFunc != nil {
 		return s.SendFunc(ctx, id, message)
+	}
+	return nil
+}
+
+func (s *Stub) SendNoEnter(ctx context.Context, id, message string) error {
+	if s.SendNoEnterFunc != nil {
+		return s.SendNoEnterFunc(ctx, id, message)
+	}
+	return nil
+}
+
+func (s *Stub) SendKeys(ctx context.Context, id string, keys []string, delay time.Duration) error {
+	if s.SendKeysFunc != nil {
+		return s.SendKeysFunc(ctx, id, keys, delay)
 	}
 	return nil
 }

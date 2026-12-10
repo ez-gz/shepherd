@@ -118,13 +118,17 @@ func TestSessionRowsFillExactlyTheirWidth(t *testing.T) {
 
 	for _, width := range []int{40, 48, 63, 64, 80, 95, 96, 100, 120, 160} {
 		model := briefTestModel(width)
-		if row := model.renderSessionRow(session, false); ansi.StringWidth(row) != width {
+		if row := model.renderSessionRowAtWidth(session, false, width); ansi.StringWidth(row) != width {
 			t.Fatalf("row at width %d rendered %d columns: %q", width, ansi.StringWidth(row), ansi.Strip(row))
 		}
 		if width >= sessionRowRichMinWidth {
-			if plain := ansi.Strip(model.renderSessionRow(session, false)); !strings.Contains(plain, "23h59m") {
+			if plain := ansi.Strip(model.renderSessionRowAtWidth(session, false, width)); !strings.Contains(plain, "23h59m") {
 				t.Fatalf("dashboard row at width %d clipped its runtime: %q", width, plain)
 			}
+		}
+		if row := model.renderSessionRow(session, false); ansi.StringWidth(row) != model.listWidth() {
+			t.Fatalf("dashboard row at terminal width %d rendered %d columns, want pane width %d: %q",
+				width, ansi.StringWidth(row), model.listWidth(), ansi.Strip(row))
 		}
 	}
 }
@@ -163,7 +167,7 @@ func briefWidthForRow(width int) int {
 // the row, carrying the mark that says Shepherd was told it rather than saw it.
 func TestConfiguredSourceReachesTheRowMarkedApproximate(t *testing.T) {
 	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
-	model.width, model.height = 120, 30
+	model.width, model.height = 220, 30
 	model.settings.Brief = config.BriefConfig{
 		Lead:    []string{"agent-status", "title", "prompt"},
 		Detail:  []string{"latest"},
@@ -196,7 +200,7 @@ func TestConfiguredSourceReachesTheRowMarkedApproximate(t *testing.T) {
 // is doing rather than what it was last told.
 func TestTheDefaultDetailPrefersWhatTheRunnerIsDoing(t *testing.T) {
 	model, _ := newTestModel("/tmp", shepherd.BackendClaude)
-	model.width, model.height = 120, 30
+	model.width, model.height = 220, 30
 	model.settings.Brief = config.Default().Brief
 
 	session := briefTestSession("Fix flaky OAuth tests", "investigate", "also check the retry")
@@ -227,7 +231,7 @@ func TestTheDefaultDetailPrefersWhatTheRunnerIsDoing(t *testing.T) {
 // Reloading settings must not leave a removed source's text on screen.
 func TestReloadingSettingsDropsARemovedSourcesText(t *testing.T) {
 	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
-	model.width, model.height = 120, 30
+	model.width, model.height = 220, 30
 	model.settings.Brief = config.BriefConfig{
 		Lead:    []string{"agent-status", "title"},
 		Sources: map[string]config.BriefSourceConfig{"agent-status": {Command: []string{"agent-status"}, IntervalSeconds: 5, TimeoutSeconds: 2}},

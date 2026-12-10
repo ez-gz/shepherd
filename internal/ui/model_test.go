@@ -225,19 +225,25 @@ func TestWideRowsStayInsideThePane(t *testing.T) {
 	session.Record.Title = strings.Repeat("a very long title ", 12)
 
 	for _, width := range []int{40, sessionRowRunnerMinWidth, sessionRowRichMinWidth, 80, 120} {
-		model.width = width
 		for _, selected := range []bool{false, true} {
 			for _, marked := range []bool{false, true} {
 				model.markedSession = ""
 				if marked {
 					model.markedSession = session.ID
 				}
-				row := model.renderSessionRow(session, selected)
+				row := model.renderSessionRowAtWidth(session, selected, width)
 				if got := ansi.StringWidth(row); got != width {
 					t.Errorf("row width = %d, want %d (selected=%v, marked=%v): %q",
 						got, width, selected, marked, ansi.Strip(row))
 				}
 			}
+		}
+	}
+	for _, terminalWidth := range []int{40, 80, splitLayoutMinWidth, 120, 200} {
+		model.width = terminalWidth
+		row := model.renderSessionRow(session, true)
+		if got, want := ansi.StringWidth(row), model.listWidth(); got != want {
+			t.Errorf("terminal %d rendered session row width %d, want pane width %d", terminalWidth, got, want)
 		}
 	}
 }
@@ -278,7 +284,7 @@ func TestSelectedRowHasExplicitMarkerAndContinuousWidth(t *testing.T) {
 
 func TestSessionViewsRenderTitleBeforeLatestMessageSentThroughShepherd(t *testing.T) {
 	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
-	model.width, model.height = 160, 30
+	model.width, model.height = 220, 30
 	session := testDurableSession("018f0000-0000-4000-8000-000000000005", "", shepherd.BackendCodex, "initial task", "/tmp", time.Now())
 	session.Record.Title = "release linux build"
 	session.LastUserMessage = "most recent follow-up"
@@ -387,7 +393,9 @@ func TestSelectedWorkstreamAndRootDriveLaunch(t *testing.T) {
 	model.setSnapshot(control.Snapshot{Workstreams: []workstream.Workstream{container}})
 	model.selected = workstreamRowKey(container.ID)
 	model.restoreSelection()
-	updated, _ := model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab, Mod: tea.ModShift}))
+	updated, _ := model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeySpace, Text: " "}))
+	model = updated.(Model)
+	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab, Mod: tea.ModShift}))
 	model = updated.(Model)
 	if got := model.launchRoot(); got != "/tmp/web" {
 		t.Fatalf("launch root = %q, want /tmp/web", got)
@@ -424,8 +432,10 @@ func TestEmptyEnterOnHeaderCollapsesInsteadOfAttaching(t *testing.T) {
 
 func TestEmptyTabCyclesThroughNoAgent(t *testing.T) {
 	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
+	updated, _ := model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeySpace, Text: " "}))
+	model = updated.(Model)
 	for _, want := range []shepherd.Backend{shepherd.BackendClaude, shepherd.BackendNoAgent, shepherd.BackendCodex} {
-		updated, _ := model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab}))
+		updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab}))
 		model = updated.(Model)
 		if model.backend != want {
 			t.Fatalf("backend = %q, want %q", model.backend, want)
@@ -702,11 +712,13 @@ func TestOptionArrowsJumpBetweenWorkstreams(t *testing.T) {
 	model.restoreSelection()
 	model = jump(t, model, tea.ModAlt, tea.KeyDown, workstreamRowKey(second.ID), "Option-Down out of a collapsed workstream")
 
-	// The draft owns ↑ and ↓ once it has more than one line, which is exactly
-	// when a structural jump is the only way left to move the selection.
+	// In new-session mode the draft owns ↑ and ↓ once it has more than one line,
+	// which is when a structural jump is the only way left to move the selection.
 	model.collapsed = map[string]bool{}
 	model.selected = sessionRowKey(inner)
 	model.restoreSelection()
+	updated, _ := model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeySpace, Text: " "}))
+	model = updated.(Model)
 	model.insertText("alpha\nbravo")
 	draft := model.inputValue()
 	model = jump(t, model, tea.ModAlt, tea.KeyUp, workstreamRowKey(first.ID), "Option-Up under a multiline draft")
@@ -715,10 +727,13 @@ func TestOptionArrowsJumpBetweenWorkstreams(t *testing.T) {
 	}
 
 	// A reply pins the selection, and a jump is refused for the same reason a
-	// single step is: the pane below must keep showing what is being answered.
+	// single step is: the preview pane must keep showing what is being answered.
 	model.clearInput()
-	model.replyTarget = inner.ID
-	model = jump(t, model, tea.ModAlt, tea.KeyDown, workstreamRowKey(first.ID), "Option-Down while replying")
+	model.composerMode = composerModeReply
+	model.selected = sessionRowKey(inner)
+	model.restoreSelection()
+	model.insertText("reply draft")
+	model = jump(t, model, tea.ModAlt, tea.KeyDown, sessionRowKey(inner), "Option-Down while replying")
 	if !strings.Contains(model.notice, "replying to") {
 		t.Fatalf("locked jump notice = %q", model.notice)
 	}
@@ -858,7 +873,61 @@ func TestShiftArrowsReorderSessionWithinNamedWorkstream(t *testing.T) {
 
 func TestResizeModeAdjustsTheDashboardSplit(t *testing.T) {
 	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
-	model.width, model.height = 100, 30
+	model.width, model.height = 120, 30
+	container := testWorkstream("018f0000-0000-4000-8000-000000000063", "Core", []string{"/tmp"}, time.Now())
+	session := testDurableSession("018f0000-0000-4000-8000-00000000006a", container.ID, shepherd.BackendCodex, "work", "/tmp", time.Now())
+	model.snapshot.Workstreams = []workstream.Workstream{container}
+	model.snapshot.Sessions = []control.Session{session}
+	model.setSnapshot(model.snapshot)
+	model.selected = workstreamRowKey(container.ID)
+	model.restoreSelection()
+	selected := model.selected
+	baseList, baseDetail := model.listWidth(), model.detailWidth()
+
+	updated, _ := model.Update(tea.KeyPressMsg(tea.Key{Code: 'g', Mod: tea.ModCtrl}))
+	model = updated.(Model)
+	header := ansi.Strip(model.renderHeader())
+	if !model.resizeMode || !strings.Contains(header, "RESIZE ←/→") {
+		t.Fatalf("Ctrl-G header = %q, resizeMode = %v; want RESIZE ←/→", header, model.resizeMode)
+	}
+	if footer := ansi.Strip(model.renderComposer()); !strings.Contains(footer, "← wider preview") {
+		t.Fatalf("split resize footer missing horizontal hint: %q", footer)
+	}
+
+	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyLeft}))
+	model = updated.(Model)
+	if model.listWidth() != baseList-splitResizeStep || model.detailWidth() != baseDetail+splitResizeStep {
+		t.Fatalf("split resize left = list %d detail %d, want %d/%d",
+			model.listWidth(), model.detailWidth(), baseList-splitResizeStep, baseDetail+splitResizeStep)
+	}
+	if model.selected != selected || model.inputValue() != "" {
+		t.Fatal("dashboard resize mutated selection or composer")
+	}
+
+	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyRight, Mod: tea.ModShift}))
+	model = updated.(Model)
+	if got, want := model.listWidth(), baseList-splitResizeStep+splitResizeFastStep; got != want {
+		t.Fatalf("Shift-Right list width = %d, want %d", got, want)
+	}
+
+	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: 'r', Text: "r"}))
+	model = updated.(Model)
+	if model.listWidth() != baseList || model.detailWidth() != baseDetail {
+		t.Fatal("resize reset did not restore automatic 50/50 split")
+	}
+
+	// Up/Down are non-layout keys in side-by-side mode, so they exit resize
+	// mode and keep their normal navigation meaning.
+	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyDown}))
+	model = updated.(Model)
+	if model.resizeMode || model.selected == selected {
+		t.Fatalf("Down in split resize mode = resizeMode %v selected %q", model.resizeMode, model.selected)
+	}
+}
+
+func TestResizeModeFallsBackToStackedOnNarrowTerminals(t *testing.T) {
+	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
+	model.width, model.height = 80, 30
 	container := testWorkstream("018f0000-0000-4000-8000-000000000063", "Core", []string{"/tmp"}, time.Now())
 	model.snapshot.Workstreams = []workstream.Workstream{container}
 	model.setSnapshot(model.snapshot)
@@ -869,21 +938,25 @@ func TestResizeModeAdjustsTheDashboardSplit(t *testing.T) {
 
 	updated, _ := model.Update(tea.KeyPressMsg(tea.Key{Code: 'g', Mod: tea.ModCtrl}))
 	model = updated.(Model)
-	if !model.resizeMode || !strings.Contains(ansi.Strip(model.renderHeader()), "RESIZE") {
-		t.Fatal("Ctrl-G did not enter visible dashboard resize mode")
+	header := ansi.Strip(model.renderHeader())
+	if !model.resizeMode || !strings.Contains(header, "RESIZE ↑/↓") {
+		t.Fatalf("Ctrl-G narrow header = %q, resizeMode = %v; want RESIZE ↑/↓", header, model.resizeMode)
+	}
+	if footer := ansi.Strip(model.renderComposer()); !strings.Contains(footer, "↑ bigger preview") {
+		t.Fatalf("stacked resize footer missing vertical hint: %q", footer)
 	}
 	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyUp}))
 	model = updated.(Model)
 	if model.detailHeight() != baseDetails+1 || model.listHeight() != baseList-1 {
-		t.Fatalf("dashboard resize = details %d list %d, want %d/%d", model.detailHeight(), model.listHeight(), baseDetails+1, baseList-1)
+		t.Fatalf("stacked resize = details %d list %d, want %d/%d", model.detailHeight(), model.listHeight(), baseDetails+1, baseList-1)
 	}
 	if model.selected != selected || model.inputValue() != "" {
-		t.Fatal("dashboard resize mutated selection or composer")
+		t.Fatal("stacked resize mutated selection or composer")
 	}
 	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: 'r', Text: "r"}))
 	model = updated.(Model)
 	if model.detailHeight() != baseDetails || model.listHeight() != baseList {
-		t.Fatal("resize reset did not restore automatic dashboard sizing")
+		t.Fatal("resize reset did not restore automatic stacked sizing")
 	}
 	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEscape}))
 	model = updated.(Model)
@@ -893,7 +966,7 @@ func TestResizeModeAdjustsTheDashboardSplit(t *testing.T) {
 }
 
 func TestResizeModeClampsSafelyAcrossTerminalAndComposerSizes(t *testing.T) {
-	for _, size := range []struct{ width, height int }{{20, 8}, {80, 24}, {120, 50}} {
+	for _, size := range []struct{ width, height int }{{20, 8}, {80, 24}} {
 		model, _ := newTestModel("/tmp", shepherd.BackendCodex)
 		model.width, model.height = size.width, size.height
 		model.resizeMode = true
@@ -901,13 +974,32 @@ func TestResizeModeClampsSafelyAcrossTerminalAndComposerSizes(t *testing.T) {
 			model.resizeLowerPane(1)
 		}
 		if model.detailHeight() < 0 || model.listHeight() < 2 {
-			t.Fatalf("grown dashboard split at %dx%d = list %d detail %d", size.width, size.height, model.listHeight(), model.detailHeight())
+			t.Fatalf("grown stacked split at %dx%d = list %d detail %d", size.width, size.height, model.listHeight(), model.detailHeight())
 		}
 		for range 200 {
 			model.resizeLowerPane(-1)
 		}
 		if model.detailHeight() != 0 {
-			t.Fatalf("shrunk dashboard detail at %dx%d = %d, want 0", size.width, size.height, model.detailHeight())
+			t.Fatalf("shrunk stacked detail at %dx%d = %d, want 0", size.width, size.height, model.detailHeight())
+		}
+		model.insertText("one\ntwo\nthree\nfour\nfive")
+		assertViewFits(t, model.View().Content, size.width, size.height)
+	}
+	for _, size := range []struct{ width, height int }{{splitLayoutMinWidth, 24}, {120, 50}, {200, 30}} {
+		model, _ := newTestModel("/tmp", shepherd.BackendCodex)
+		model.width, model.height = size.width, size.height
+		model.resizeMode = true
+		for range 200 {
+			model.resizeSplit(splitResizeStep)
+		}
+		if model.detailWidth() < splitMinDetailWidth || model.listWidth()+splitDividerWidth+model.detailWidth() != size.width {
+			t.Fatalf("grown split at %dx%d = list %d detail %d", size.width, size.height, model.listWidth(), model.detailWidth())
+		}
+		for range 200 {
+			model.resizeSplit(-splitResizeStep)
+		}
+		if model.listWidth() < splitMinListWidth || model.listWidth()+splitDividerWidth+model.detailWidth() != size.width {
+			t.Fatalf("shrunk split at %dx%d = list %d detail %d", size.width, size.height, model.listWidth(), model.detailWidth())
 		}
 		model.insertText("one\ntwo\nthree\nfour\nfive")
 		assertViewFits(t, model.View().Content, size.width, size.height)
@@ -916,7 +1008,7 @@ func TestResizeModeClampsSafelyAcrossTerminalAndComposerSizes(t *testing.T) {
 
 func TestResizeUsesVisibleHeightAfterTerminalShrinks(t *testing.T) {
 	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
-	model.width, model.height = 100, 50
+	model.width, model.height = 80, 50
 	for range 100 {
 		model.resizeLowerPane(1)
 	}
@@ -924,13 +1016,27 @@ func TestResizeUsesVisibleHeightAfterTerminalShrinks(t *testing.T) {
 	before := model.detailHeight()
 	model.resizeLowerPane(-1)
 	if got, want := model.detailHeight(), max(0, before-1); got != want {
-		t.Fatalf("dashboard resize after terminal shrink = %d, want %d", got, want)
+		t.Fatalf("stacked resize after terminal shrink = %d, want %d", got, want)
+	}
+}
+
+func TestSplitResizeUsesVisibleWidthAfterTerminalShrinks(t *testing.T) {
+	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
+	model.width, model.height = 200, 30
+	for range 200 {
+		model.resizeSplit(splitResizeStep)
+	}
+	model.width = 120
+	before := model.listWidth()
+	model.resizeSplit(-splitResizeStep)
+	if got, want := model.listWidth(), before-splitResizeStep; got != want {
+		t.Fatalf("split resize after terminal shrink = %d, want %d", got, want)
 	}
 }
 
 func TestResizeUsesVisibleHeightAfterComposerExpands(t *testing.T) {
 	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
-	model.width, model.height = 100, 30
+	model.width, model.height = 80, 30
 	for range 100 {
 		model.resizeLowerPane(1)
 	}
@@ -938,8 +1044,156 @@ func TestResizeUsesVisibleHeightAfterComposerExpands(t *testing.T) {
 	before := model.detailHeight()
 	model.resizeLowerPane(-1)
 	if got, want := model.detailHeight(), max(0, before-1); got != want {
-		t.Fatalf("dashboard resize after composer growth = %d, want %d", got, want)
+		t.Fatalf("stacked resize after composer growth = %d, want %d", got, want)
 	}
+}
+
+func TestSplitLayoutRendersListBesidePreviewWithDivider(t *testing.T) {
+	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
+	model.width, model.height = 120, 24
+	now := time.Now()
+	container := testWorkstream("018f0000-0000-4000-8000-00000000006b", "SplitWS", []string{"/tmp/project"}, now)
+	session := testDurableSession("018f0000-0000-4000-8000-00000000006c", container.ID, shepherd.BackendClaude, "Build vertical split", "/tmp/project", now)
+	model.setSnapshot(control.Snapshot{Workstreams: []workstream.Workstream{container}, Sessions: []control.Session{session}})
+	model.selected = sessionRowKey(session)
+	model.restoreSelection()
+	model.previewID = session.ID
+	model.preview = "preview-sentinel-line"
+
+	layout := model.dashboardLayout()
+	if !layout.split {
+		t.Fatal("120-column dashboard did not use split layout")
+	}
+	if layout.list.height != layout.detail.height || layout.list.height != model.dashboardAvailableHeight() {
+		t.Fatalf("split heights = list %d detail %d available %d", layout.list.height, layout.detail.height, model.dashboardAvailableHeight())
+	}
+	if diff := layout.list.width - layout.detail.width; diff < -1 || diff > 1 {
+		t.Fatalf("default split is not ~50/50: list %d detail %d", layout.list.width, layout.detail.width)
+	}
+
+	view := model.View().Content
+	assertViewFits(t, view, model.width, model.height)
+	lines := strings.Split(view, "\n")
+	bodyLines := lines[dashboardListTop : dashboardListTop+layout.list.height]
+	foundList, foundPreview := false, false
+	for index, raw := range bodyLines {
+		plain := ansi.Strip(raw)
+		if got := ansi.StringWidth(raw); got != model.width {
+			t.Fatalf("body line %d width = %d, want %d: %q", index, got, model.width, plain)
+		}
+		left := ansi.Cut(plain, 0, layout.divider)
+		divider := ansi.Cut(plain, layout.divider, layout.divider+1)
+		right := ansi.Cut(plain, layout.divider+1, model.width)
+		if divider != "│" {
+			t.Fatalf("body line %d missing vertical divider at col %d: %q", index, layout.divider, plain)
+		}
+		if strings.Contains(left, "SplitWS") {
+			foundList = true
+		}
+		if strings.Contains(right, "preview-sentinel-line") {
+			foundPreview = true
+		}
+	}
+	if !foundList || !foundPreview {
+		t.Fatalf("split body missing left=%v or right=%v:\n%s", foundList, foundPreview, ansi.Strip(view))
+	}
+}
+
+func TestLayoutThresholdSwitchesBetweenStackedAndSplit(t *testing.T) {
+	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
+	model.height = 24
+
+	model.width = splitLayoutMinWidth - 1
+	narrow := model.dashboardLayout()
+	if narrow.split || narrow.divider != -1 || narrow.detail.y != narrow.list.y+narrow.list.height {
+		t.Fatalf("width %d layout = %+v, want stacked", model.width, narrow)
+	}
+
+	model.width = splitLayoutMinWidth
+	wide := model.dashboardLayout()
+	if !wide.split || wide.divider != wide.list.width || wide.detail.y != wide.list.y {
+		t.Fatalf("width %d layout = %+v, want split", model.width, wide)
+	}
+}
+
+func TestSplitLayoutClipsANSIStylesAcrossDivider(t *testing.T) {
+	left := fitPaneLine("\x1b[41m"+strings.Repeat("styled ", 20), 25)
+	if got := ansi.StringWidth(left); got != 25 {
+		t.Fatalf("clipped width = %d, want 25", got)
+	}
+	if !strings.HasSuffix(left, ansi.ResetStyle) {
+		t.Fatalf("clipped ANSI line did not close its escape sequence: %q", left)
+	}
+
+	short := fitPaneLine("\x1b[41mhi", 10)
+	if got := ansi.StringWidth(short); got != 10 {
+		t.Fatalf("padded ANSI width = %d, want 10", got)
+	}
+	resetAt := strings.Index(short, ansi.ResetStyle)
+	if resetAt < 0 || !strings.HasSuffix(short, strings.Repeat(" ", 8)) {
+		t.Fatalf("unclosed ANSI sequence bled into trailing padding: %q", short)
+	}
+}
+
+func TestSplitLayoutPgDownStepsByFullListHeight(t *testing.T) {
+	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
+	model.width, model.height = 120, 24
+	now := time.Now()
+	container := testWorkstream("018f0000-0000-4000-8000-00000000006d", "Long", []string{"/tmp"}, now)
+	model.snapshot.Workstreams = []workstream.Workstream{container}
+	for index := 0; index < 30; index++ {
+		id := "session-pg-" + string(rune('a'+index%26)) + string(rune('0'+index/26))
+		model.snapshot.Sessions = append(model.snapshot.Sessions, testDurableSession(id, container.ID, shepherd.BackendCodex, "task", "/tmp", now))
+	}
+	model.setSnapshot(model.snapshot)
+	model.selected = workstreamRowKey(container.ID)
+	model.restoreSelection()
+
+	expectedStep := model.listHeight() - 1
+	if expectedStep <= model.defaultListHeight() {
+		t.Fatalf("split list step %d did not grow beyond stacked default %d", expectedStep, model.defaultListHeight())
+	}
+	updated, _ := model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyPgDown}))
+	model = updated.(Model)
+	if model.cursor != expectedStep {
+		t.Fatalf("PgDown cursor = %d, want %d", model.cursor, expectedStep)
+	}
+}
+
+func TestSplitLayoutWrapsDetailsAndWorkstreamRowsToPaneWidth(t *testing.T) {
+	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
+	model.width, model.height = 100, 24
+	now := time.Now()
+	container := testWorkstream("018f0000-0000-4000-8000-00000000006e", strings.Repeat("LongWorkstreamName", 5), []string{"/tmp"}, now)
+	session := testDurableSession("018f0000-0000-4000-8000-00000000006f", container.ID, shepherd.BackendCodex, "task", "/tmp", now)
+	model.setSnapshot(control.Snapshot{Workstreams: []workstream.Workstream{container}, Sessions: []control.Session{session}})
+	model.selected = sessionRowKey(session)
+	model.restoreSelection()
+	model.previewID = session.ID
+	model.preview = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau"
+
+	detailWidth := model.detailWidth()
+	detailLines := strings.Split(model.renderDetails(), "\n")
+	wrapped := 0
+	for _, line := range detailLines {
+		if got := ansi.StringWidth(line); got > detailWidth {
+			t.Fatalf("detail line width %d exceeded pane width %d: %q", got, detailWidth, ansi.Strip(line))
+		}
+		if strings.Contains(ansi.Strip(line), "alpha") || strings.Contains(ansi.Strip(line), "sigma") {
+			wrapped++
+		}
+	}
+	if wrapped < 2 {
+		t.Fatalf("long preview did not wrap within right pane width %d:\n%s", detailWidth, ansi.Strip(model.renderDetails()))
+	}
+
+	listWidth := model.listWidth()
+	for _, line := range strings.Split(model.renderWorkstreams(), "\n") {
+		if got := ansi.StringWidth(line); got > listWidth {
+			t.Fatalf("list line width %d exceeded pane width %d: %q", got, listWidth, ansi.Strip(line))
+		}
+	}
+	assertViewFits(t, model.View().Content, model.width, model.height)
 }
 
 func TestNonLayoutKeyLeavesResizeModeAndKeepsItsMeaning(t *testing.T) {
@@ -1248,7 +1502,7 @@ func TestLargeContextPaneGivesNotesAndTreeMoreRoom(t *testing.T) {
 	for range 100 {
 		model.resizeLowerPane(1)
 	}
-	lines := model.renderWorkstreamArtifacts(container, model.detailHeight())
+	lines := model.renderWorkstreamArtifacts(container, model.detailWidth(), model.detailHeight())
 	filesIndex := -1
 	for index, line := range lines {
 		if strings.Contains(ansi.Strip(line), "FILES") {
@@ -1564,20 +1818,43 @@ func TestConfiguredComposerKeysDriveActions(t *testing.T) {
 	model.selected = sessionRowKey(session)
 	model.restoreSelection()
 
+	// Rebound away from Space: Space is now ordinary text, so typing it in reply
+	// mode inserts a space and pins the selected live session instead of opening
+	// the new-session composer.
 	updated, _ := model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeySpace, Text: " "}))
 	model = updated.(Model)
-	if model.replyTarget != "" {
-		t.Fatal("default Space still aimed the composer after rebinding")
+	if !model.inReplyMode() || model.replyTarget != session.ID {
+		t.Fatalf("rebound Space switched composer mode: mode=%v target=%q", model.composerMode, model.replyTarget)
 	}
 	if model.inputValue() != " " {
 		t.Fatalf("rebound Space did not fall through to text: %q", model.inputValue())
 	}
-	model.clearInput()
+	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEscape}))
+	model = updated.(Model)
 
+	// Configured Ctrl-Shift-N toggles into new-session mode on an empty composer.
 	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: 'n', Text: "N", Mod: tea.ModCtrl | tea.ModShift}))
 	model = updated.(Model)
-	if model.replyTarget != session.ID {
-		t.Fatalf("configured Ctrl-Shift-N did not aim the composer: %q", model.replyTarget)
+	if !model.inNewSessionMode() {
+		t.Fatalf("configured Ctrl-Shift-N did not open new-session mode: %v", model.composerMode)
+	}
+
+	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab}))
+	model = updated.(Model)
+	if model.backend != shepherd.BackendCodex {
+		t.Fatal("default Tab still cycled runner after rebinding")
+	}
+	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyF6}))
+	model = updated.(Model)
+	if model.backend != shepherd.BackendClaude {
+		t.Fatal("configured F6 did not cycle runner")
+	}
+
+	// Pressing Ctrl-Shift-N again on an empty composer returns to reply mode.
+	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: 'n', Text: "N", Mod: tea.ModCtrl | tea.ModShift}))
+	model = updated.(Model)
+	if !model.inReplyMode() {
+		t.Fatalf("configured Ctrl-Shift-N did not return to reply mode: %v", model.composerMode)
 	}
 	model.insertText("follow up")
 	updated, cmd := model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
@@ -1590,21 +1867,11 @@ func TestConfiguredComposerKeysDriveActions(t *testing.T) {
 	if controller.sentSession != session.ID || controller.sentText != "follow up" {
 		t.Fatalf("send = session %q text %q", controller.sentSession, controller.sentText)
 	}
-
-	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab}))
-	model = updated.(Model)
-	if model.backend != shepherd.BackendCodex {
-		t.Fatal("default Tab still cycled runner after rebinding")
-	}
-	model.replyTarget = ""
-	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyF6}))
-	if updated.(Model).backend != shepherd.BackendClaude {
-		t.Fatal("configured F6 did not cycle runner")
-	}
 }
 
 // The whole point of choosing the destination first is that the commit key is
-// unambiguous: Enter starts a session or replies purely by composer state.
+// unambiguous: Enter replies by default, or starts a session after switching to
+// the new-session composer.
 func TestEnterCommitsToWhicheverDestinationTheComposerShows(t *testing.T) {
 	model, controller := newTestModel("/tmp", shepherd.BackendCodex)
 	session := testDurableSession("018f0000-0000-4000-8000-000000000055", "", shepherd.BackendCodex, "original", "/tmp", time.Now())
@@ -1613,48 +1880,76 @@ func TestEnterCommitsToWhicheverDestinationTheComposerShows(t *testing.T) {
 	model.selected = sessionRowKey(session)
 	model.restoreSelection()
 
-	model.insertText("start me")
+	// Default mode is reply: typing pins the selected live session and Enter sends.
+	model.insertText("reply me")
 	updated, cmd := model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
 	model = updated.(Model)
 	if cmd == nil {
-		t.Fatal("Enter did not start a session from an unaimed composer")
+		t.Fatal("Enter did not send in default reply mode")
 	}
 	updated, _ = model.Update(cmd())
 	model = updated.(Model)
-	if controller.startRequest.Prompt != "start me" || controller.sentText != "" {
-		t.Fatalf("start = %q, send = %q", controller.startRequest.Prompt, controller.sentText)
-	}
-	// Starting moves the selection onto the brand-new session, which this fake
-	// snapshot does not carry; re-select the live one before aiming at it.
-	model.selected = sessionRowKey(session)
-	model.restoreSelection()
-
-	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeySpace, Text: " "}))
-	model = updated.(Model)
-	if model.replyTarget != session.ID {
-		t.Fatalf("Space did not aim the composer at the selection: %q", model.replyTarget)
-	}
-	if len(model.input) != 0 {
-		t.Fatalf("the aiming Space leaked into the composer: %q", model.inputValue())
-	}
-	model.insertText("reply me")
-	updated, cmd = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
-	model = updated.(Model)
-	if cmd == nil {
-		t.Fatal("Enter did not send from an aimed composer")
-	}
-	_ = cmd()
 	if controller.sentSession != session.ID || controller.sentText != "reply me" {
 		t.Fatalf("send = session %q text %q", controller.sentSession, controller.sentText)
 	}
-	if controller.startRequest.Prompt != "start me" {
+	if controller.startRequest.Prompt != "" {
 		t.Fatalf("the reply also started a session: %q", controller.startRequest.Prompt)
+	}
+
+	// Space on an empty composer switches to new-session mode without leaking a space.
+	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeySpace, Text: " "}))
+	model = updated.(Model)
+	if !model.inNewSessionMode() || len(model.input) != 0 {
+		t.Fatalf("Space on empty composer = mode %v input %q", model.composerMode, model.inputValue())
+	}
+	model.insertText("start me")
+	updated, cmd = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
+	model = updated.(Model)
+	if cmd == nil {
+		t.Fatal("Enter did not start a session from new-session mode")
+	}
+	updated, _ = model.Update(cmd())
+	model = updated.(Model)
+	if controller.startRequest.Prompt != "start me" {
+		t.Fatalf("start = %q, want %q", controller.startRequest.Prompt, "start me")
+	}
+	if !model.inReplyMode() {
+		t.Fatalf("starting a session did not return composer to reply mode: %v", model.composerMode)
 	}
 }
 
-// The selection is locked while a reply is pinned, so the detail pane keeps
-// showing the conversation being answered. The pin is still what guarantees
-// delivery; the lock is what stops the screen from disagreeing with it.
+// In reply mode with an empty draft the destination follows selection freely.
+func TestReplyTargetFollowsSelectionWhileDraftIsEmpty(t *testing.T) {
+	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
+	model.width, model.height = 120, 24
+	now := time.Now()
+	first := testDurableSession("018f0000-0000-4000-8000-000000000051", "", shepherd.BackendCodex, "alpha task", "/tmp", now)
+	second := testDurableSession("018f0000-0000-4000-8000-000000000052", "", shepherd.BackendClaude, "beta task", "/tmp", now)
+	model.setSnapshot(control.Snapshot{Sessions: []control.Session{first, second}})
+	model.selected = sessionRowKey(first)
+	model.restoreSelection()
+
+	if !model.inReplyMode() || model.replyTarget != "" || model.selectionLocked() {
+		t.Fatalf("initial reply state = mode %v target %q locked %v", model.composerMode, model.replyTarget, model.selectionLocked())
+	}
+	prefix := ansi.Strip(model.composerPrefix())
+	if !strings.Contains(prefix, "↳ reply "+format.ShortID(first.ID)) || !strings.Contains(prefix, "alpha task") {
+		t.Fatalf("first prefix = %q, want first session", prefix)
+	}
+
+	updated, _ := model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyDown}))
+	model = updated.(Model)
+	if selected, ok := model.selectedSession(); !ok || selected.ID != second.ID {
+		t.Fatalf("Down did not move selection in empty reply mode: %q", model.selected)
+	}
+	prefix = ansi.Strip(model.composerPrefix())
+	if !strings.Contains(prefix, "↳ reply "+format.ShortID(second.ID)) || !strings.Contains(prefix, "beta task") {
+		t.Fatalf("second prefix = %q, want second session", prefix)
+	}
+}
+
+// Typing the first character or pasting in reply mode pins the selection and
+// locks navigation until the draft is cleared or discarded.
 func TestReplyModeLocksTheSelection(t *testing.T) {
 	model, controller := newTestModel("/tmp", shepherd.BackendCodex)
 	now := time.Now()
@@ -1665,11 +1960,21 @@ func TestReplyModeLocksTheSelection(t *testing.T) {
 	model.selected = sessionRowKey(first)
 	model.restoreSelection()
 
-	updated, _ := model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeySpace, Text: " "}))
+	// Typing a single character pins and locks navigation.
+	updated, _ := model.Update(tea.KeyPressMsg(tea.Key{Code: 'f', Text: "f"}))
 	model = updated.(Model)
-	model.insertText("for the first one")
+	if model.replyTarget != first.ID || !model.selectionLocked() {
+		t.Fatalf("first keystroke did not pin and lock: target=%q locked=%v", model.replyTarget, model.selectionLocked())
+	}
+	model.insertText("or the first one")
 
-	for _, key := range []tea.Key{{Code: tea.KeyDown}, {Code: tea.KeyUp}, {Code: tea.KeyPgDown}, {Code: tea.KeyPgUp}} {
+	for _, key := range []tea.Key{
+		{Code: tea.KeyDown},
+		{Code: tea.KeyUp},
+		{Code: tea.KeyPgDown},
+		{Code: tea.KeyPgUp},
+		{Code: tea.KeyDown, Mod: tea.ModAlt},
+	} {
 		updated, _ = model.Update(tea.KeyPressMsg(key))
 		model = updated.(Model)
 		if selected, ok := model.selectedSession(); !ok || selected.ID != first.ID {
@@ -1686,13 +1991,23 @@ func TestReplyModeLocksTheSelection(t *testing.T) {
 		t.Fatal("Enter did not send")
 	}
 	_ = cmd()
-	if controller.sentSession != first.ID {
-		t.Fatalf("send went to %q, want the pinned target %q", controller.sentSession, first.ID)
+	if controller.sentSession != first.ID || controller.sentText != "for the first one" {
+		t.Fatalf("send = session %q text %q, want %q", controller.sentSession, controller.sentText, first.ID)
+	}
+
+	// Pasting into an empty reply composer also pins and locks.
+	model.clearInput()
+	model.replyTarget = ""
+	model.busy = false
+	updated, _ = model.Update(tea.PasteMsg{Content: "pasted reply"})
+	model = updated.(Model)
+	if model.replyTarget != first.ID || !model.selectionLocked() {
+		t.Fatalf("paste did not pin and lock: target=%q locked=%v", model.replyTarget, model.selectionLocked())
 	}
 }
 
-// Navigation unlocks the moment the reply is released, and a multiline draft
-// still gets its own vertical motion while the list is held.
+// Clearing the draft back to empty releases the pin so navigation works again,
+// and a multiline draft still gets its own vertical motion while locked.
 func TestSelectionUnlocksAfterLeavingReplyMode(t *testing.T) {
 	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
 	now := time.Now()
@@ -1703,8 +2018,26 @@ func TestSelectionUnlocksAfterLeavingReplyMode(t *testing.T) {
 	model.selected = sessionRowKey(first)
 	model.restoreSelection()
 
-	updated, _ := model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeySpace, Text: " "}))
+	// Backspacing the draft back to empty releases the pin and unlocks navigation.
+	updated, _ := model.Update(tea.KeyPressMsg(tea.Key{Code: 'x', Text: "x"}))
 	model = updated.(Model)
+	if model.replyTarget != first.ID || !model.selectionLocked() {
+		t.Fatalf("typing did not pin: target=%q locked=%v", model.replyTarget, model.selectionLocked())
+	}
+	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyBackspace}))
+	model = updated.(Model)
+	if model.replyTarget != "" || model.selectionLocked() {
+		t.Fatalf("backspacing draft to empty kept lock: target=%q locked=%v", model.replyTarget, model.selectionLocked())
+	}
+	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyDown}))
+	model = updated.(Model)
+	if selected, ok := model.selectedSession(); !ok || selected.ID != second.ID {
+		t.Fatal("clearing draft with Backspace did not restore list navigation")
+	}
+
+	// Multiline draft keeps Up/Down cursor motion, and Esc discards and unlocks.
+	model.selected = sessionRowKey(first)
+	model.restoreSelection()
 	model.insertText("line one\nline two")
 	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyUp}))
 	model = updated.(Model)
@@ -1717,12 +2050,12 @@ func TestSelectionUnlocksAfterLeavingReplyMode(t *testing.T) {
 	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyDown}))
 	model = updated.(Model)
 	if selected, ok := model.selectedSession(); !ok || selected.ID != second.ID {
-		t.Fatal("leaving reply mode did not restore list navigation")
+		t.Fatal("Esc in reply mode did not restore list navigation")
 	}
 }
 
-// The pin covers one message, not the rest of the conversation: once the reply
-// lands, the composer owes the next Enter a fresh, visible destination.
+// A delivered reply clears the draft and releases the pin so navigation works
+// again, while staying in reply mode for the next follow-up.
 func TestADeliveredReplyReleasesItsTarget(t *testing.T) {
 	model, controller := newTestModel("/tmp", shepherd.BackendCodex)
 	model.width, model.height = 100, 24
@@ -1732,31 +2065,29 @@ func TestADeliveredReplyReleasesItsTarget(t *testing.T) {
 	model.selected = sessionRowKey(session)
 	model.restoreSelection()
 
-	updated, _ := model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeySpace, Text: " "}))
-	model = updated.(Model)
 	model.insertText("reply me")
 	updated, cmd := model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
 	model = updated.(Model)
 	if cmd == nil {
-		t.Fatal("Enter did not send from an aimed composer")
+		t.Fatal("Enter did not send from reply mode")
 	}
 	updated, _ = model.Update(cmd())
 	model = updated.(Model)
 	if controller.sentSession != session.ID || controller.sentText != "reply me" {
 		t.Fatalf("send = session %q text %q", controller.sentSession, controller.sentText)
 	}
-	if model.replyTarget != "" {
-		t.Fatalf("the composer stayed aimed after sending: %q", model.replyTarget)
+	if model.replyTarget != "" || model.selectionLocked() {
+		t.Fatalf("the composer stayed pinned after sending: target=%q locked=%v", model.replyTarget, model.selectionLocked())
 	}
 	if len(model.input) != 0 {
 		t.Fatalf("the sent draft survived: %q", model.inputValue())
 	}
-	plain := ansi.Strip(model.View().Content)
-	if strings.Contains(plain, "↳ reply ") {
-		t.Fatalf("composer kept the reply prefix after sending:\n%s", plain)
+	if !model.inReplyMode() {
+		t.Fatalf("composer left reply mode after sending: %v", model.composerMode)
 	}
-	if !strings.Contains(plain, string(shepherd.BackendCodex)+" · ") {
-		t.Fatalf("composer did not return to the new-session prefix:\n%s", plain)
+	plain := ansi.Strip(model.View().Content)
+	if !strings.Contains(plain, "↳ reply "+format.ShortID(session.ID)) {
+		t.Fatalf("composer did not stay in reply mode following selection:\n%s", plain)
 	}
 }
 
@@ -1771,10 +2102,8 @@ func TestAFailedReplyKeepsItsTargetAndDraft(t *testing.T) {
 	model.selected = sessionRowKey(session)
 	model.restoreSelection()
 
-	updated, _ := model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeySpace, Text: " "}))
-	model = updated.(Model)
 	model.insertText("reply me")
-	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
+	updated, _ := model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
 	model = updated.(Model)
 	updated, _ = model.Update(sendMsg{id: session.ID, err: errors.New("tmux refused the keys")})
 	model = updated.(Model)
@@ -1786,10 +2115,55 @@ func TestAFailedReplyKeepsItsTargetAndDraft(t *testing.T) {
 	}
 }
 
-// One Esc leaves reply mode, and it takes the draft with it. A follow-up left
-// behind in a composer now aimed at a new session would let the next Enter
-// spawn a real one, which is the expensive direction to get wrong.
-func TestOneEscapeLeavesReplyModeAndTakesTheDraft(t *testing.T) {
+// Space toggles an empty composer into new-session mode and back to reply mode,
+// while remaining ordinary text once a draft has begun.
+func TestSpaceTogglesNewSessionModeAndBack(t *testing.T) {
+	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
+	model.width, model.height = 100, 24
+	session := testDurableSession("018f0000-0000-4000-8000-000000000058", "", shepherd.BackendClaude, "original", "/tmp", time.Now())
+	model.setSnapshot(control.Snapshot{Sessions: []control.Session{session}})
+	model.selected = sessionRowKey(session)
+	model.restoreSelection()
+
+	updated, _ := model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeySpace, Text: " "}))
+	model = updated.(Model)
+	if !model.inNewSessionMode() || len(model.input) != 0 {
+		t.Fatalf("first Space = mode %v input %q, want empty new-session mode", model.composerMode, model.inputValue())
+	}
+	if prefix := ansi.Strip(model.composerPrefix()); !strings.Contains(prefix, string(shepherd.BackendCodex)+" · ") {
+		t.Fatalf("new-session prefix = %q", prefix)
+	}
+
+	// Space again while empty returns to reply mode.
+	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeySpace, Text: " "}))
+	model = updated.(Model)
+	if !model.inReplyMode() || len(model.input) != 0 {
+		t.Fatalf("second Space = mode %v input %q, want empty reply mode", model.composerMode, model.inputValue())
+	}
+
+	// Once text is present, Space is ordinary text in both modes.
+	model.insertText("hello")
+	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeySpace, Text: " "}))
+	model = updated.(Model)
+	if !model.inReplyMode() || model.inputValue() != "hello " {
+		t.Fatalf("Space mid-reply = mode %v input %q", model.composerMode, model.inputValue())
+	}
+	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEscape}))
+	model = updated.(Model)
+	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeySpace, Text: " "}))
+	model = updated.(Model)
+	model.insertText("new")
+	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeySpace, Text: " "}))
+	model = updated.(Model)
+	if !model.inNewSessionMode() || model.inputValue() != "new " {
+		t.Fatalf("Space mid-new-session = mode %v input %q", model.composerMode, model.inputValue())
+	}
+}
+
+// Esc in reply mode discards the draft and releases the pin while staying in
+// reply mode. In new-session mode, Esc clears a draft and a subsequent Esc on
+// the empty new-session composer returns to reply mode.
+func TestEscapeBehaviorInReplyAndNewSessionModes(t *testing.T) {
 	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
 	model.width, model.height = 100, 24
 	session := testDurableSession("018f0000-0000-4000-8000-000000000058", "", shepherd.BackendClaude, "original", "/tmp", time.Now())
@@ -1798,21 +2172,51 @@ func TestOneEscapeLeavesReplyModeAndTakesTheDraft(t *testing.T) {
 	model.selected = sessionRowKey(session)
 	model.restoreSelection()
 
-	updated, _ := model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeySpace, Text: " "}))
-	model = updated.(Model)
+	// Reply mode: Esc discards draft, releases pin, stays in reply mode.
 	model.insertText("drafting")
 	if plain := ansi.Strip(model.View().Content); !strings.Contains(plain, "reply "+format.ShortID(session.ID)) {
 		t.Fatalf("composer does not name its reply target:\n%s", plain)
 	}
-
 	updated, cmd := model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEscape}))
 	model = updated.(Model)
-	if model.replyTarget != "" || len(model.input) != 0 || cmd != nil {
-		t.Fatalf("one Esc should release the reply and its draft: input %q target %q",
-			model.inputValue(), model.replyTarget)
+	if !model.inReplyMode() || model.replyTarget != "" || len(model.input) != 0 || cmd != nil {
+		t.Fatalf("Esc in reply mode = mode %v target %q input %q", model.composerMode, model.replyTarget, model.inputValue())
 	}
-	if plain := ansi.Strip(model.View().Content); !strings.Contains(plain, string(shepherd.BackendCodex)+" · ") {
-		t.Fatalf("composer did not return to the new-session prefix:\n%s", plain)
+	if plain := ansi.Strip(model.View().Content); !strings.Contains(plain, "↳ reply "+format.ShortID(session.ID)) {
+		t.Fatalf("Esc did not stay in reply mode:\n%s", plain)
+	}
+
+	// New-session mode: first Esc clears draft, second Esc on empty returns to reply mode.
+	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeySpace, Text: " "}))
+	model = updated.(Model)
+	model.insertText("launch task")
+	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEscape}))
+	model = updated.(Model)
+	if !model.inNewSessionMode() || len(model.input) != 0 {
+		t.Fatalf("Esc with new-session draft = mode %v input %q", model.composerMode, model.inputValue())
+	}
+	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEscape}))
+	model = updated.(Model)
+	if !model.inReplyMode() {
+		t.Fatalf("Esc on empty new-session composer did not return to reply mode: %v", model.composerMode)
+	}
+
+	// Organize edits (Ctrl-N / Ctrl-R / Ctrl-O) return to reply mode when canceled or finished.
+	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeySpace, Text: " "}))
+	model = updated.(Model)
+	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: 'n', Mod: tea.ModCtrl}))
+	model = updated.(Model)
+	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEscape}))
+	model = updated.(Model)
+	if !model.inReplyMode() || model.composerEdit != composerEditNone {
+		t.Fatalf("canceling Ctrl-N from new-session mode did not return to reply mode: mode=%v edit=%v", model.composerMode, model.composerEdit)
+	}
+	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: 'r', Mod: tea.ModCtrl}))
+	model = updated.(Model)
+	updated, _ = model.Update(sessionTitleMsg{id: session.ID, title: "Updated"})
+	model = updated.(Model)
+	if !model.inReplyMode() || model.composerEdit != composerEditNone {
+		t.Fatalf("finishing Ctrl-R did not return to reply mode: mode=%v edit=%v", model.composerMode, model.composerEdit)
 	}
 }
 
@@ -1843,56 +2247,118 @@ func TestEscapeResetsToUngroupedInsteadOfQuitting(t *testing.T) {
 	}
 }
 
-// A dead target cannot receive the draft, so the prefix must stop promising it.
+// A dead target cannot receive the draft, so the prefix must stop promising it,
+// and Enter must refuse with an error without spawning a new session.
 func TestReplyModeReleasesATargetThatStopped(t *testing.T) {
-	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
+	model, controller := newTestModel("/tmp", shepherd.BackendCodex)
 	session := testDurableSession("018f0000-0000-4000-8000-000000000059", "", shepherd.BackendCodex, "original", "/tmp", time.Now())
 	model.snapshot.Sessions = []control.Session{session}
 	model.setSnapshot(model.snapshot)
 	model.selected = sessionRowKey(session)
 	model.restoreSelection()
-	updated, _ := model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeySpace, Text: " "}))
-	model = updated.(Model)
+	model.insertText("follow up before exit")
+	if model.replyTarget != session.ID {
+		t.Fatalf("typing did not pin target: %q", model.replyTarget)
+	}
 
+	// Target dies before Enter (without snapshot refresh clearing the pin first):
+	// Enter refuses with an error and spawns nothing.
 	stopped := session
 	stopped.Runtime = nil
 	stopped.Status = control.StatusExited
+	direct := model
+	direct.setSnapshot(control.Snapshot{Sessions: []control.Session{stopped}, StatePath: "/tmp/shepherd-test-state.json"})
+	updated, cmd := direct.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
+	direct = updated.(Model)
+	if cmd != nil || !strings.Contains(direct.errorText, "no longer live") || !direct.inReplyMode() {
+		t.Fatalf("dead-target Enter = cmd:%v err:%q mode:%v", cmd != nil, direct.errorText, direct.composerMode)
+	}
+	if controller.startRequest.Prompt != "" || controller.sentText != "" {
+		t.Fatalf("dead-target Enter dispatched start=%q send=%q", controller.startRequest.Prompt, controller.sentText)
+	}
+
+	// Snapshot refresh observing the death releases the pin, keeps reply mode,
+	// and a subsequent Enter still refuses without spawning.
 	model.snapshotFetch.generation, model.snapshotFetch.activeGeneration = 1, 1
 	updated, _ = model.Update(snapshotMsg{
 		generation: 1,
 		snapshot:   control.Snapshot{Sessions: []control.Session{stopped}, StatePath: "/tmp/shepherd-test-state.json"},
 	})
 	model = updated.(Model)
-	if model.replyTarget != "" {
-		t.Fatalf("reply target survived its runtime: %q", model.replyTarget)
+	if model.replyTarget != "" || !model.inReplyMode() {
+		t.Fatalf("snapshot death = target %q mode %v", model.replyTarget, model.composerMode)
 	}
 	if !strings.Contains(model.notice, "reply target ended") {
 		t.Fatalf("notice = %q; want it to explain the released target", model.notice)
 	}
-}
-
-func TestReplyKeyRequiresALiveSelection(t *testing.T) {
-	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
-	container := testWorkstream("018f0000-0000-4000-8000-000000000060", "Core", []string{"/tmp"}, time.Now())
-	model.snapshot.Workstreams = []workstream.Workstream{container}
-	model.setSnapshot(model.snapshot)
-	model.selected = workstreamRowKey(container.ID)
-	model.restoreSelection()
-	updated, _ := model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeySpace, Text: " "}))
+	updated, cmd = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
 	model = updated.(Model)
-	if model.replyTarget != "" {
-		t.Fatalf("a workstream row became a reply target: %q", model.replyTarget)
-	}
-	if !strings.Contains(model.errorText, "live session") {
-		t.Fatalf("error = %q; want it to ask for a live session", model.errorText)
-	}
-	if len(model.input) != 0 {
-		t.Fatalf("the refused Space leaked into the composer: %q", model.inputValue())
+	if cmd != nil || model.errorText == "" || controller.startRequest.Prompt != "" {
+		t.Fatalf("Enter after target death = cmd:%v err:%q start:%q", cmd != nil, model.errorText, controller.startRequest.Prompt)
 	}
 }
 
-// Enter is no longer overloaded, so cycling is safe mid-draft — which is the
-// point at which you actually discover you want a different runner.
+// With no live session selected (workstream row, exited, or unavailable session),
+// reply mode states so plainly, still allows typing, and refuses Enter with an
+// error without ever falling through to spawning a new session.
+func TestReplyModeRefusesEnterOnNonLiveSelectionWithoutSpawning(t *testing.T) {
+	now := time.Now()
+	container := testWorkstream("018f0000-0000-4000-8000-000000000060", "Core", []string{"/tmp"}, now)
+	exited := testDurableSession("018f0000-0000-4000-8000-00000000006a", container.ID, shepherd.BackendCodex, "done", "/tmp", now)
+	exited.Runtime = nil
+	exited.Status = control.StatusExited
+	unavailable := testDurableSession("018f0000-0000-4000-8000-00000000006b", container.ID, shepherd.BackendClaude, "lost", "/tmp", now)
+	unavailable.Runtime = nil
+	unavailable.Status = control.StatusUnavailable
+
+	cases := []struct {
+		name string
+		row  string
+	}{
+		{name: "workstream", row: workstreamRowKey(container.ID)},
+		{name: "exited session", row: sessionRowKey(exited)},
+		{name: "unavailable session", row: sessionRowKey(unavailable)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			model, controller := newTestModel("/tmp", shepherd.BackendCodex)
+			model.width, model.height = 120, 24
+			model.setSnapshot(control.Snapshot{
+				Workstreams: []workstream.Workstream{container},
+				Sessions:    []control.Session{exited, unavailable},
+			})
+			model.selected = tc.row
+			model.restoreSelection()
+
+			prefix := ansi.Strip(model.composerPrefix())
+			if !strings.Contains(prefix, "no live session selected") || !strings.Contains(prefix, "Space for new session") {
+				t.Fatalf("prefix = %q, want plain no-live-session prompt", prefix)
+			}
+
+			updated, _ := model.Update(tea.KeyPressMsg(tea.Key{Code: 'h', Text: "h"}))
+			model = updated.(Model)
+			model.insertText("ello")
+			if model.inputValue() != "hello" {
+				t.Fatalf("typing on non-live row failed: %q", model.inputValue())
+			}
+
+			updated, cmd := model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
+			model = updated.(Model)
+			if cmd != nil {
+				t.Fatal("Enter on non-live selection in reply mode dispatched a command")
+			}
+			if !strings.Contains(model.errorText, "no live session") {
+				t.Fatalf("error = %q, want no live session refusal", model.errorText)
+			}
+			if controller.startRequest.Prompt != "" || controller.sentText != "" {
+				t.Fatalf("non-live Enter spawned=%q sent=%q", controller.startRequest.Prompt, controller.sentText)
+			}
+		})
+	}
+}
+
+// Enter is no longer overloaded, so cycling is safe mid-draft in new-session
+// mode — while reply mode refuses runner/root cycling with an explanation.
 func TestCycleKeysWorkWhileTheComposerHasText(t *testing.T) {
 	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
 	now := time.Now()
@@ -1900,9 +2366,20 @@ func TestCycleKeysWorkWhileTheComposerHasText(t *testing.T) {
 	model.setSnapshot(control.Snapshot{Workstreams: []workstream.Workstream{container}})
 	model.selected = workstreamRowKey(container.ID)
 	model.restoreSelection()
+
+	// Reply mode keeps runner and root fixed to the target session.
+	updated, _ := model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab}))
+	model = updated.(Model)
+	if model.backend != shepherd.BackendCodex || !strings.Contains(model.notice, "Space") {
+		t.Fatalf("Tab in reply mode = backend %q notice %q", model.backend, model.notice)
+	}
+
+	// Switch to new-session mode and cycle mid-draft.
+	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeySpace, Text: " "}))
+	model = updated.(Model)
 	model.insertText("half a thought")
 
-	updated, _ := model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab}))
+	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab}))
 	model = updated.(Model)
 	if model.backend != shepherd.BackendClaude {
 		t.Fatalf("Tab did not cycle the runner mid-draft: %q", model.backend)
@@ -1922,7 +2399,7 @@ func TestSettingsRendersComposerBindings(t *testing.T) {
 	model.width, model.height, model.screen = 80, 24, screenSettings
 	model.settings.ComposerKeys = config.ComposerKeys{Reply: "ctrl+n", CycleRunner: "f6", CycleRoot: "alt+r"}
 	plain := ansi.Strip(model.View().Content)
-	for _, want := range []string{"composer keys", "Enter", "Ctrl+N", "F6", "Alt+R"} {
+	for _, want := range []string{"composer keys", "Enter", "Ctrl+N", "new session composer", "F6", "Alt+R"} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("settings view is missing %q:\n%s", want, plain)
 		}
@@ -2011,6 +2488,8 @@ func TestPastePreservesMultilineComposer(t *testing.T) {
 
 func TestShiftEnterCreatesMultilineLaunch(t *testing.T) {
 	model, controller := newTestModel("/tmp", shepherd.BackendCodex)
+	updated, _ := model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeySpace, Text: " "}))
+	model = updated.(Model)
 	model.insertText("\tfirst line")
 	updated, cmd := model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter, Mod: tea.ModShift}))
 	model = updated.(Model)
@@ -2449,8 +2928,6 @@ func TestReplyModeGivesTheDraftItsOwnLine(t *testing.T) {
 	model.selected = sessionRowKey(session)
 	model.restoreSelection()
 
-	updated, _ := model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeySpace, Text: " "}))
-	model = updated.(Model)
 	model.insertText("carry on")
 
 	rows := model.renderComposerInput(model.composerPrefix())
@@ -2465,11 +2942,13 @@ func TestReplyModeGivesTheDraftItsOwnLine(t *testing.T) {
 	}
 }
 
-// Outside a reply the label is short, and naming the destination on the same
-// line as the text is the whole point of the prefix.
+// In new-session mode the label is short, and naming the destination on the
+// same line as the text is the whole point of the prefix.
 func TestAnOrdinaryComposerKeepsItsLabelInline(t *testing.T) {
 	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
 	model.width, model.height = 100, 30
+	updated, _ := model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeySpace, Text: " "}))
+	model = updated.(Model)
 	model.insertText("a new task")
 
 	rows := model.renderComposerInput(model.composerPrefix())
@@ -2482,7 +2961,7 @@ func TestAnOrdinaryComposerKeepsItsLabelInline(t *testing.T) {
 }
 
 // The extra row has to come out of the layout budget, or the list grows past
-// the bottom of the terminal the moment a reply is pinned.
+// the bottom of the terminal in reply mode.
 func TestTheReplyLabelRowIsPaidForOutOfTheLayout(t *testing.T) {
 	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
 	now := time.Now()
@@ -2491,12 +2970,12 @@ func TestTheReplyLabelRowIsPaidForOutOfTheLayout(t *testing.T) {
 	model.width, model.height = 100, 30
 	model.selected = sessionRowKey(session)
 	model.restoreSelection()
-	plain := model.dashboardAvailableHeight()
+	replying := model.dashboardAvailableHeight()
 
 	updated, _ := model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeySpace, Text: " "}))
 	model = updated.(Model)
-	if replying := model.dashboardAvailableHeight(); replying != plain-1 {
-		t.Fatalf("available height = %d while replying, want %d", replying, plain-1)
+	if newSession := model.dashboardAvailableHeight(); replying != newSession-1 {
+		t.Fatalf("available height = %d in reply mode, want %d (one less than new-session %d)", replying, newSession-1, newSession)
 	}
 }
 

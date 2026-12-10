@@ -135,6 +135,8 @@ type Snapshot struct {
 type StartRequest struct {
 	Backend      shepherd.Backend
 	Prompt       string
+	Model        string
+	Title        string
 	Root         string
 	WorkstreamID string
 	// resume names a native conversation the new session continues. It is
@@ -153,6 +155,8 @@ type Service interface {
 	ForkSession(context.Context, string, string) (Session, error)
 	RegisterConversation(context.Context, string) (workstream.Conversation, error)
 	Send(context.Context, string, string) error
+	SendNoEnter(context.Context, string, string) error
+	SendKeys(context.Context, string, []string, time.Duration) error
 	Capture(context.Context, string, int) (string, error)
 	Stop(context.Context, string) error
 	DeleteSession(context.Context, string) error
@@ -209,8 +213,8 @@ func (c *Controller) Execute(ctx context.Context, command Command) (CommandResul
 	switch action := command.Action.(type) {
 	case StartAction:
 		session, err := c.start(ctx, StartRequest{
-			Backend: action.Backend, Prompt: action.Prompt, Root: action.Root,
-			WorkstreamID: command.Scope.WorkstreamID,
+			Backend: action.Backend, Prompt: action.Prompt, Model: action.Model, Title: action.Title,
+			Root: action.Root, WorkstreamID: command.Scope.WorkstreamID,
 		})
 		return CommandResult{Session: session}, err
 	case ResumeSessionAction:
@@ -223,7 +227,9 @@ func (c *Controller) Execute(ctx context.Context, command Command) (CommandResul
 		conversation, err := c.registerConversation(ctx, action.SessionID)
 		return CommandResult{Conversation: conversation}, err
 	case SendAction:
-		return CommandResult{}, c.send(ctx, action.SessionID, action.Message)
+		return CommandResult{}, c.send(ctx, action.SessionID, action.Message, action.NoEnter)
+	case SendKeysAction:
+		return CommandResult{}, c.sendKeys(ctx, action.SessionID, action.Keys, action.Delay)
 	case StopAction:
 		return CommandResult{}, c.stop(ctx, action.SessionID)
 	case DeleteSessionAction:
@@ -355,7 +361,7 @@ func (c *Controller) Find(ctx context.Context, query string) (Session, error) {
 
 func (c *Controller) Start(ctx context.Context, request StartRequest) (Session, error) {
 	result, err := c.Execute(ctx, humanCommand(scopeForWorkstream(request.WorkstreamID), StartAction{
-		Backend: request.Backend, Prompt: request.Prompt, Root: request.Root,
+		Backend: request.Backend, Prompt: request.Prompt, Model: request.Model, Title: request.Title, Root: request.Root,
 	}))
 	return result.Session, err
 }
@@ -383,6 +389,11 @@ func (c *Controller) startLocked(ctx context.Context, request StartRequest) (Ses
 	if _, err := shepherd.ParseBackend(string(request.Backend)); err != nil {
 		return Session{}, err
 	}
+	if request.Model != "" {
+		if err := shepherd.ValidateModel(request.Backend, request.Model); err != nil {
+			return Session{}, err
+		}
+	}
 	root, err := validateRoot(request.Root)
 	if err != nil {
 		return Session{}, err
@@ -392,8 +403,9 @@ func (c *Controller) startLocked(ctx context.Context, request StartRequest) (Ses
 		return Session{}, err
 	}
 	now := c.now()
+	title := cleanTitle(request.Title)
 	record := workstream.SessionRecord{
-		ID: id, Backend: request.Backend, InitialPrompt: prompt, InitialRoot: root,
+		ID: id, Backend: request.Backend, Title: title, InitialPrompt: prompt, InitialRoot: root,
 		CreatedAt: now, Launch: workstream.LaunchIntent{Status: workstream.LaunchPending},
 	}
 	_, err = c.store.Mutate(ctx, func(state *workstream.State) (bool, error) {
@@ -432,8 +444,8 @@ func (c *Controller) startLocked(ctx context.Context, request StartRequest) (Ses
 	if launchErr == nil {
 		startAttempted = true
 		runtime, launchErr = c.supervisor.Start(ctx, shepherd.StartRequest{
-			ID: id, Backend: request.Backend, Prompt: prompt, Root: root, Command: command,
-			Resume: request.resume, Fork: request.fork,
+			ID: id, Backend: request.Backend, Prompt: prompt, Title: title, Model: request.Model,
+			Root: root, Command: command, Resume: request.resume, Fork: request.fork,
 		})
 	}
 	if launchErr != nil && startAttempted {
@@ -786,7 +798,17 @@ func (c *Controller) Send(ctx context.Context, id, message string) error {
 	return err
 }
 
-func (c *Controller) send(ctx context.Context, id, message string) error {
+func (c *Controller) SendNoEnter(ctx context.Context, id, message string) error {
+	_, err := c.Execute(ctx, humanCommand(InstallationScope(), SendAction{SessionID: id, Message: message, NoEnter: true}))
+	return err
+}
+
+func (c *Controller) SendKeys(ctx context.Context, id string, keys []string, delay time.Duration) error {
+	_, err := c.Execute(ctx, humanCommand(InstallationScope(), SendKeysAction{SessionID: id, Keys: keys, Delay: delay}))
+	return err
+}
+
+func (c *Controller) send(ctx context.Context, id, message string, noEnter bool) error {
 	runtime, err := c.supervisor.Find(ctx, id)
 	if err != nil {
 		return err
@@ -795,7 +817,22 @@ func (c *Controller) send(ctx context.Context, id, message string) error {
 		return fmt.Errorf("session %s metadata is degraded: %s; attach or stop it instead of injecting input",
 			runtime.ID, runtime.ObservationError)
 	}
+	if noEnter {
+		return c.supervisor.SendNoEnter(ctx, runtime, message)
+	}
 	return c.supervisor.Send(ctx, runtime, message)
+}
+
+func (c *Controller) sendKeys(ctx context.Context, id string, keys []string, delay time.Duration) error {
+	runtime, err := c.supervisor.Find(ctx, id)
+	if err != nil {
+		return err
+	}
+	if runtime.Degraded() {
+		return fmt.Errorf("session %s metadata is degraded: %s; attach or stop it instead of injecting input",
+			runtime.ID, runtime.ObservationError)
+	}
+	return c.supervisor.SendKeys(ctx, runtime, keys, delay)
 }
 
 func (c *Controller) Capture(ctx context.Context, id string, lines int) (string, error) {

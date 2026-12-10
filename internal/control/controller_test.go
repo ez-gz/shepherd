@@ -71,6 +71,8 @@ type fakeSupervisor struct {
 	sessions []shepherd.Session
 	start    func(shepherd.StartRequest) (shepherd.Session, error)
 	exists   func(string, string) (bool, error)
+	send     func(shepherd.Session, string, bool) error
+	sendKeys func(shepherd.Session, []string, time.Duration) error
 	stopErr  error
 }
 
@@ -109,7 +111,24 @@ func (f *fakeSupervisor) Start(_ context.Context, request shepherd.StartRequest)
 	}
 	return shepherd.Session{}, errors.New("start failed")
 }
-func (f *fakeSupervisor) Send(context.Context, shepherd.Session, string) error { return nil }
+func (f *fakeSupervisor) Send(_ context.Context, session shepherd.Session, message string) error {
+	if f.send != nil {
+		return f.send(session, message, false)
+	}
+	return nil
+}
+func (f *fakeSupervisor) SendNoEnter(_ context.Context, session shepherd.Session, message string) error {
+	if f.send != nil {
+		return f.send(session, message, true)
+	}
+	return nil
+}
+func (f *fakeSupervisor) SendKeys(_ context.Context, session shepherd.Session, keys []string, delay time.Duration) error {
+	if f.sendKeys != nil {
+		return f.sendKeys(session, keys, delay)
+	}
+	return nil
+}
 func (f *fakeSupervisor) Capture(context.Context, shepherd.Session, int) (string, error) {
 	return "", nil
 }
@@ -480,6 +499,12 @@ func TestDegradedRuntimeIsVisibleWithoutRewritingDurableState(t *testing.T) {
 	}
 	if err := controller.Send(context.Background(), id, "hello"); err == nil || !strings.Contains(err.Error(), "degraded") {
 		t.Fatalf("degraded send error = %v", err)
+	}
+	if err := controller.SendNoEnter(context.Background(), id, "hello"); err == nil || !strings.Contains(err.Error(), "degraded") {
+		t.Fatalf("degraded send --no-enter error = %v", err)
+	}
+	if err := controller.SendKeys(context.Background(), id, []string{"Enter"}, 0); err == nil || !strings.Contains(err.Error(), "degraded") {
+		t.Fatalf("degraded keys error = %v", err)
 	}
 	if _, err := controller.AdoptSession(context.Background(), id, ""); err == nil || !strings.Contains(err.Error(), "degraded") {
 		t.Fatalf("degraded adopt error = %v", err)
