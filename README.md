@@ -17,6 +17,7 @@ runners. Shepherd adds a small durable organization layer without introducing a
 daemon, manager agent, task graph, or replacement execution engine.
 
 <!-- demo-video -->
+![Shepherd demo: dashboard, sessions, and CLI](docs/demo/shepherd.gif)
 *Demo video coming soon — side-by-side preview split, reply-first composer, and multi-agent workstreams.*
 
 ## Nouns
