@@ -16,7 +16,7 @@ func TestManageShepherdSkillStaysFocusedAndCarriesMultiAgentRecipe(t *testing.T)
 		"shepherd spawn --json -r claude --model sonnet -t",
 		"shepherd spawn --json -r no-agent -t",
 		"read the `id` field",
-		"agy --model gemini-4-neon-xhigh --dangerously-skip-permissions",
+		`agy --model gemini-4-neon-xhigh --dangerously-skip-permissions --mode accept-edits --settings '{\"artifactReviewPolicy\":\"always-proceed\"}'`,
 		"shepherd peek <neon-id> --lines 25",
 		"shepherd keys <neon-id> Enter",
 		"confirm the spawns",

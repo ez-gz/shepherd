@@ -40,6 +40,7 @@ type Stub struct {
 	SendNoEnterFunc          func(context.Context, string, string) error
 	SendKeysFunc             func(context.Context, string, []string, time.Duration) error
 	CaptureFunc              func(context.Context, string, int) (string, error)
+	CaptureStyledFunc        func(context.Context, string, int) (string, error)
 	StopFunc                 func(context.Context, string) error
 	DeleteSessionFunc        func(context.Context, string) error
 	SetSessionTitleFunc      func(context.Context, string, string) error
@@ -133,6 +134,13 @@ func (s *Stub) SendKeys(ctx context.Context, id string, keys []string, delay tim
 func (s *Stub) Capture(ctx context.Context, id string, lines int) (string, error) {
 	if s.CaptureFunc != nil {
 		return s.CaptureFunc(ctx, id, lines)
+	}
+	return "", nil
+}
+
+func (s *Stub) CaptureStyled(ctx context.Context, id string, lines int) (string, error) {
+	if s.CaptureStyledFunc != nil {
+		return s.CaptureStyledFunc(ctx, id, lines)
 	}
 	return "", nil
 }

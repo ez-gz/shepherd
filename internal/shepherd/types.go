@@ -178,6 +178,7 @@ type Supervisor interface {
 	SendNoEnter(context.Context, Session, string) error
 	SendKeys(context.Context, Session, []string, time.Duration) error
 	Capture(context.Context, Session, int) (string, error)
+	CaptureStyled(context.Context, Session, int) (string, error)
 	Stop(context.Context, Session) error
 	AttachCommand(Session) *exec.Cmd
 }

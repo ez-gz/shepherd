@@ -158,6 +158,7 @@ type Service interface {
 	SendNoEnter(context.Context, string, string) error
 	SendKeys(context.Context, string, []string, time.Duration) error
 	Capture(context.Context, string, int) (string, error)
+	CaptureStyled(context.Context, string, int) (string, error)
 	Stop(context.Context, string) error
 	DeleteSession(context.Context, string) error
 	SetSessionTitle(context.Context, string, string) error
@@ -841,6 +842,14 @@ func (c *Controller) Capture(ctx context.Context, id string, lines int) (string,
 		return "", err
 	}
 	return c.supervisor.Capture(ctx, runtime, lines)
+}
+
+func (c *Controller) CaptureStyled(ctx context.Context, id string, lines int) (string, error) {
+	runtime, err := c.supervisor.Find(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	return c.supervisor.CaptureStyled(ctx, runtime, lines)
 }
 
 func (c *Controller) Stop(ctx context.Context, id string) error {

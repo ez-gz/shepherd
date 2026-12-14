@@ -35,7 +35,7 @@ initial prompt is a label only and never runs as a command):
 ```sh
 shepherd spawn --json -r no-agent -t "Neon builder" -w WORKSTREAM -C DIR "agy neon"
 # read `id` from the JSON output, then launch the CLI inside that shell:
-shepherd send <id> "agy --model gemini-4-neon-xhigh --dangerously-skip-permissions"
+shepherd send <id> "agy --model gemini-4-neon-xhigh --dangerously-skip-permissions --mode accept-edits --settings '{\"artifactReviewPolicy\":\"always-proceed\"}'"
 ```
 
 When switching models mid-session or answering a TUI picker, read `RUNNERS.md` first — Codex and Claude `/model` pickers have sharp defaults and side effects. Always `shepherd peek` before sending arrow keys.

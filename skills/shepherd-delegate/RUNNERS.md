@@ -48,23 +48,33 @@ updating a runner is a local edit without changing `SKILL.md` or
 
 ### `agy` (Antigravity CLI, hosted in `no-agent`)
 
-- **Launch:**
+- **Launch (per-session flags; never edits `~/.gemini/antigravity-cli/settings.json`):**
   ```sh
-  shepherd spawn -r no-agent -t "<title>" -w WORKSTREAM -C DIR "agy <model>"
-  shepherd send <id> "agy --model gemini-4-neon-xhigh --dangerously-skip-permissions"
+  shepherd spawn --json -r no-agent -t "<title>" -w WORKSTREAM -C DIR "agy <model>"
+  shepherd send <id> "agy --model <model> --dangerously-skip-permissions --mode accept-edits --settings '{\"artifactReviewPolicy\":\"always-proceed\"}'"
   ```
+- **`"auto"` status badge:** Under `--dangerously-skip-permissions`, the `"auto"`
+  badge is display-only and does not gate commands; `--mode accept-edits` clears
+  it for the session.
 - **Trust-folder prompt:** On first launch in a directory, `agy` stops at a
   trust-folder prompt. Run `shepherd peek <id> --lines 25`, confirm the prompt
   is for the intended directory, and accept it with `shepherd keys <id> Enter`.
-- **Permission-prompt hang in `"auto"` mode (known issue):**
-  Even when launched with `--dangerously-skip-permissions`, `agy` in `"auto"`
-  mode still pauses for approval on deploys, git pushes, and live-state
-  commands, and a session can sit stuck waiting silently for days.
-  - **Mitigation:** Do not wait passively for a report. Check worker panes on a
-    schedule with `shepherd peek <id> --lines 30`. When a prompt is waiting,
-    answer it with `shepherd keys` / `shepherd send` **only** if the user has
-    authorized that class of action; otherwise alert the user to attach and
-    decide.
+- **Why an `agy` pane can still stall, and how to handle it:**
+  - **Plan/artifact review:** `--dangerously-skip-permissions` leaves artifact
+    review at `asks-for-review`, so `/plan` or review-requested artifacts pause
+    until approved. Passing `--settings '{"artifactReviewPolicy":"always-proceed"}'`
+    (included in the launch command above) prevents this pause.
+  - **System denylist:** Denylisted commands are blocked outright, not prompted.
+  - **Agent-initiated questions:** The agent can still pause to ask a question
+    itself — answer it if within your authority, or escalate to the user.
+  - **Missing flags or older `agy`:** Panes started without
+    `--dangerously-skip-permissions` or running an older `agy` version can still
+    pause on tool approvals; relaunch them with the command above.
+  - **Scheduled checks:** Do not wait passively for a report. Check worker panes
+    on a schedule with `shepherd peek <id> --lines 30`. When a prompt or
+    question is waiting, answer it with `shepherd keys` / `shepherd send`
+    **only** if the user has authorized that class of action; otherwise alert
+    the user to attach and decide.
 
 ## Adding another runner
 

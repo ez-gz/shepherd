@@ -37,6 +37,13 @@ func TestCleanCaptureRemovesTmuxDeadPaneFooter(t *testing.T) {
 	}
 }
 
+func TestCleanCaptureRemovesStyledDeadPaneFooterAndBlankLines(t *testing.T) {
+	input := "\x1b[31manswer\x1b[0m\n\x1b[0m   \x1b[39m\n\x1b[31mPane is dead (status 7, now)\x1b[0m\n\x1b[0m \n"
+	if got := cleanCapture(input); got != "\x1b[31manswer\x1b[0m" {
+		t.Fatalf("cleanCapture() = %q, want %q", got, "\x1b[31manswer\x1b[0m")
+	}
+}
+
 func TestTitleForStripsTerminalControlSequences(t *testing.T) {
 	got := titleFor("safe\x1b]52;c;c2VjcmV0\x07 task\x1b[31m red\x1b[0m", "abcdef")
 	if strings.Contains(got, "\x1b") || strings.Contains(got, "c2VjcmV0") {

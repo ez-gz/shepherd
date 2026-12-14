@@ -96,6 +96,71 @@ func TestSanitizeKeepsTheLineStructureOneLineDiscards(t *testing.T) {
 	}
 }
 
+func TestSanitizeSGRKeepsOnlySafeSGRAndText(t *testing.T) {
+	for _, testCase := range []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "basic SGR and reset",
+			input: "\x1b[31mred\x1b[0m plain \x1b[m",
+			want:  "\x1b[31mred\x1b[0m plain \x1b[m",
+		},
+		{
+			name:  "256-color truecolor and colon subparams",
+			input: "\x1b[1;38;5;208morange\x1b[38;2;10;20;30mrgb\x1b[4:3;58:2::255:0:0mcurl\x1b[0m",
+			want:  "\x1b[1;38;5;208morange\x1b[38;2;10;20;30mrgb\x1b[4:3;58:2::255:0:0mcurl\x1b[0m",
+		},
+		{
+			name:  "preserves newlines tabs and unicode",
+			input: "\x1b[32m日本語\x1b[0m\n\t👩🏽‍💻 e\u0301",
+			want:  "\x1b[32m日本語\x1b[0m\n\t👩🏽‍💻 e\u0301",
+		},
+		{
+			name:  "drops cursor moves and erase sequences",
+			input: "\x1b[2J\x1b[H\x1b[31mok\x1b[10;20H\x1b[3A\x1b[?25l\x1b[0m",
+			want:  "\x1b[31mok\x1b[0m",
+		},
+		{
+			name:  "drops private and intermediate CSI ending in m",
+			input: "\x1b[>4;2m\x1b[?4m\x1b[0 m\x1b[2$msafe",
+			want:  "safe",
+		},
+		{
+			name:  "drops OSC 8 hyperlinks BEL and ST terminated",
+			input: "\x1b]8;;https://example.com\x07link1\x1b]8;;\x07 \x1b]8;;https://example.com\x1b\\link2\x1b]8;;\x1b\\",
+			want:  "link1 link2",
+		},
+		{
+			name:  "drops OSC 52 clipboard and unterminated OSC",
+			input: "a\x1b]52;c;c2VjcmV0\x07b\x1b]52;c;dangling",
+			want:  "ab",
+		},
+		{
+			name:  "drops DCS APC PM SOS and two-byte ESC",
+			input: "x\x1bP+q544e\x1b\\\x1b_Gf=24;AAAA\x1b\\\x1b^pm\x1b\\\x1bXsos\x1b\\\x1bc\x1b7\x1b(0y",
+			want:  "xy",
+		},
+		{
+			name:  "drops C0 controls DEL raw C1 and UTF-8 C1",
+			input: "a\x00\x07\x08\r\x0b\x0c\x7fb\x9b31mc\x9d52;c;secret\x9cd\u0085\u009be",
+			want:  "abcde",
+		},
+		{
+			name:  "drops truncated ESC and recovers on next valid SGR",
+			input: "\x1b[31\x1b[32mgreen\x1b[0m\x1b",
+			want:  "\x1b[32mgreen\x1b[0m",
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := SanitizeSGR(testCase.input); got != testCase.want {
+				t.Errorf("SanitizeSGR(%q) = %q, want %q", testCase.input, got, testCase.want)
+			}
+		})
+	}
+}
+
 func TestCompactPathOnlyRewritesTheHomePrefix(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

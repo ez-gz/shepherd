@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/ez-gz/shepherd/internal/env"
 	"github.com/ez-gz/shepherd/internal/shepherd"
 )
@@ -596,6 +597,59 @@ func TestSendKeysAndSendNoEnterInRealTmux(t *testing.T) {
 	})
 	if err := manager.SendKeys(ctx, session, []string{"Enter"}, 0); err == nil || !strings.Contains(err.Error(), "exited") {
 		t.Fatalf("dead-pane SendKeys error = %v, want exited refusal", err)
+	}
+}
+
+func TestCaptureStyledPreservesSGRWhilePlainCaptureOmitsIt(t *testing.T) {
+	tmuxBinary := requireTmux(t)
+	token, err := randomToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	socket := fmt.Sprintf("shepherd-color-test-%d-%s", os.Getpid(), token)
+	root := t.TempDir()
+	manager := &Tmux{binary: tmuxBinary, socket: socket, executable: "/path/that/must/not/run"}
+	t.Cleanup(func() { cleanupTestTmux(manager) })
+	t.Setenv("SHELL", "/bin/sh")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	session, err := manager.Start(ctx, shepherd.StartRequest{
+		ID:      "018f0000-0000-4000-8000-0000000000c1",
+		Backend: shepherd.BackendNoAgent,
+		Prompt:  "color probe",
+		Root:    root,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Send(ctx, session, `printf '\033[31mred\033[0m plain\n'`); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 5*time.Second, func() bool {
+		preview, captureErr := manager.Capture(context.Background(), session, 20)
+		return captureErr == nil && strings.Contains(preview, "red plain")
+	})
+
+	plain, err := manager.Capture(ctx, session, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	styled, err := manager.CaptureStyled(ctx, session, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(styled, "\x1b[31m") {
+		t.Fatalf("CaptureStyled() omitted SGR sequence \\x1b[31m:\n%q", styled)
+	}
+	if !strings.Contains(ansi.Strip(styled), "red plain") {
+		t.Fatalf("CaptureStyled() stripped text did not contain expected line:\n%q", ansi.Strip(styled))
+	}
+	if strings.Contains(plain, "\x1b[31m") || strings.Contains(plain, "\x1b[") {
+		t.Fatalf("plain Capture() unexpectedly retained ANSI escape codes:\n%q", plain)
+	}
+	if !strings.Contains(plain, "red plain") {
+		t.Fatalf("plain Capture() missing expected text:\n%q", plain)
 	}
 }
 

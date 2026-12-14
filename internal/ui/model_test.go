@@ -37,6 +37,7 @@ type fakeController struct {
 	sentSession            string
 	sentText               string
 	captureText            string
+	captureStyledCalls     int
 	addedRootWorkstream    string
 	addedRootValue         string
 	addRootErr             error
@@ -71,6 +72,10 @@ func (f *fakeController) Send(_ context.Context, id, message string) error {
 	return nil
 }
 func (f *fakeController) Capture(context.Context, string, int) (string, error) {
+	return f.captureText, nil
+}
+func (f *fakeController) CaptureStyled(context.Context, string, int) (string, error) {
+	f.captureStyledCalls++
 	return f.captureText, nil
 }
 func (f *fakeController) Stop(_ context.Context, id string) error {
@@ -3240,5 +3245,171 @@ func TestArchiveChordLeavesTheComposerAlone(t *testing.T) {
 	}
 	if model.inputValue() != "a task for later" {
 		t.Fatalf("draft = %q, want the archive to have left it untouched", model.inputValue())
+	}
+}
+
+func TestPreviewRendersSGRColorsAndFitsSplitAndStackedWidths(t *testing.T) {
+	styledPreview := strings.Join([]string{
+		"\x1b[31mred\x1b[0m plain",
+		"\x1b[38;2;0;128;255m" + strings.Repeat("coloredword ", 12) + "\x1b[0m",
+		"\x1b[33m" + strings.Repeat("Z", 85) + "\x1b[0m",
+		"\x1b]8;;https://evil.example\x07click\x1b]8;;\x07 \x1b[2J\x1b[H\x1b[5Aafter",
+		"\x1b[32munclosed green line",
+		"\x1b[31m   \x1b[0m",
+	}, "\n")
+
+	for _, layoutCase := range []struct {
+		name   string
+		width  int
+		height int
+		split  bool
+	}{
+		{name: "split", width: 120, height: 28, split: true},
+		{name: "stacked", width: 80, height: 28, split: false},
+	} {
+		t.Run(layoutCase.name, func(t *testing.T) {
+			model, controller := newTestModel("/tmp", shepherd.BackendCodex)
+			model.width, model.height = layoutCase.width, layoutCase.height
+			now := time.Now()
+			session := testDurableSession("018f0000-0000-4000-8000-0000000000c3", "", shepherd.BackendCodex, "task", "/tmp", now)
+			model.setSnapshot(control.Snapshot{Sessions: []control.Session{session}})
+			model.selected = sessionRowKey(session)
+			model.restoreSelection()
+			controller.captureText = styledPreview
+
+			// Live preview fetches must opt into CaptureStyled.
+			cmd := model.requestPreview(session.ID)
+			if cmd == nil {
+				t.Fatal("requestPreview did not return a command")
+			}
+			msg := cmd()
+			if controller.captureStyledCalls != 1 {
+				t.Fatalf("captureStyledCalls = %d, want 1", controller.captureStyledCalls)
+			}
+			updated, _ := model.Update(msg)
+			model = updated.(Model)
+
+			if got := model.dashboardLayout().split; got != layoutCase.split {
+				t.Fatalf("split = %v, want %v", got, layoutCase.split)
+			}
+
+			view := model.View().Content
+			assertViewFits(t, view, layoutCase.width, layoutCase.height)
+
+			// SGR colors from the preview survive into View().
+			for _, wantSGR := range []string{"\x1b[31m", "\x1b[38;2;0;128;255m", "\x1b[33m", "\x1b[32m"} {
+				if !strings.Contains(view, wantSGR) {
+					t.Errorf("View() did not preserve SGR sequence %q", wantSGR)
+				}
+			}
+
+			// Hostile non-SGR escapes (OSC 8 hyperlinks and cursor moves) are stripped.
+			for _, forbidden := range []string{"\x1b]8", "evil.example", "\x1b[2J", "\x1b[H", "\x1b[5A"} {
+				if strings.Contains(view, forbidden) {
+					t.Errorf("View() retained stripped escape/payload %q", forbidden)
+				}
+			}
+			if !strings.Contains(ansi.Strip(view), "click after") {
+				t.Errorf("View() lost visible text around stripped escapes:\n%s", ansi.Strip(view))
+			}
+
+			// Detail pane lines fit pane width, wrap long colored lines with valid
+			// intact SGR escapes and continuation colors, and end with a reset.
+			detailWidth := model.detailWidth()
+			detailLines := strings.Split(model.renderDetails(), "\n")
+			coloredWordLines := 0
+			longTokenLines := 0
+			for _, line := range detailLines {
+				if got := ansi.StringWidth(line); got > detailWidth {
+					t.Fatalf("detail line width %d exceeded pane width %d: %q", got, detailWidth, ansi.Strip(line))
+				}
+				assertOnlyValidSGR(t, line)
+				plain := ansi.Strip(line)
+				if strings.Contains(plain, "coloredword") {
+					coloredWordLines++
+					if !strings.Contains(line, "\x1b[38;2;0;128;255m") {
+						t.Errorf("wrapped coloredword line lost active truecolor SGR: %q", line)
+					}
+					if !endsWithSGRReset(line) {
+						t.Errorf("styled preview line did not end with SGR reset: %q", line)
+					}
+				}
+				if strings.Contains(plain, "ZZZ") {
+					longTokenLines++
+					if !strings.Contains(line, "\x1b[33m") {
+						t.Errorf("wrapped long token line lost active SGR: %q", line)
+					}
+					if !endsWithSGRReset(line) {
+						t.Errorf("styled preview line did not end with SGR reset: %q", line)
+					}
+				}
+				if strings.Contains(plain, "unclosed green line") && !endsWithSGRReset(line) {
+					t.Errorf("unclosed SGR preview line did not end with SGR reset: %q", line)
+				}
+			}
+			if coloredWordLines < 2 {
+				t.Fatalf("long colored sentence did not wrap across multiple lines: got %d", coloredWordLines)
+			}
+			if longTokenLines < 2 {
+				t.Fatalf("long unbroken colored token did not wrap across multiple lines: got %d", longTokenLines)
+			}
+		})
+	}
+}
+
+func TestPreviewStatusMessagesStayPlainAndTrimSGROnlyBlankPreview(t *testing.T) {
+	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
+	model.width, model.height = 120, 24
+	now := time.Now()
+	session := testDurableSession("018f0000-0000-4000-8000-0000000000c4", "", shepherd.BackendCodex, "task", "/tmp", now)
+	model.setSnapshot(control.Snapshot{Sessions: []control.Session{session}})
+	model.selected = sessionRowKey(session)
+	model.restoreSelection()
+
+	// Loading state stays plain.
+	if details := model.renderDetails(); !strings.Contains(details, " loading terminal preview…") {
+		t.Fatalf("loading message changed unexpectedly:\n%s", details)
+	}
+
+	// Preview containing only SGR codes and spaces is treated as empty.
+	model.previewID = session.ID
+	model.preview = "\x1b[31m   \x1b[0m\n\x1b[0m\t\n"
+	if details := model.renderDetails(); !strings.Contains(details, " terminal preview is empty") {
+		t.Fatalf("SGR-only blank preview did not render empty message:\n%s", details)
+	}
+
+	// Unavailable message strips any ANSI codes in error text.
+	session.Status = control.StatusStartFailed
+	session.Runtime = nil
+	session.Record.Outcome = &workstream.Outcome{Kind: workstream.OutcomeStartFailed, Error: "\x1b[31mbad\x1b[0m\x1b]52;c;secret\x07"}
+	model.setSnapshot(control.Snapshot{Sessions: []control.Session{session}})
+	details := model.renderDetails()
+	if strings.Contains(details, "\x1b[31m") || strings.Contains(details, "\x1b]52") {
+		t.Fatalf("unavailable message leaked ANSI escapes:\n%q", details)
+	}
+	if !strings.Contains(ansi.Strip(details), "start failed: bad") {
+		t.Fatalf("unavailable message missing expected text:\n%s", ansi.Strip(details))
+	}
+}
+
+func assertOnlyValidSGR(t *testing.T, line string) {
+	t.Helper()
+	var state byte
+	remaining := line
+	for len(remaining) > 0 {
+		seq, _, n, newState := ansi.DecodeSequence(remaining, state, nil)
+		if n <= 0 {
+			t.Fatalf("failed to decode sequence in %q", line)
+		}
+		remaining = remaining[n:]
+		if state != ansi.NormalState || newState != ansi.NormalState {
+			t.Fatalf("corrupted or unterminated escape sequence %q in %q", seq, line)
+		}
+		state = newState
+		if len(seq) > 0 && seq[0] == ansi.ESC {
+			if len(seq) < 3 || seq[1] != '[' || seq[len(seq)-1] != 'm' {
+				t.Fatalf("non-SGR escape sequence %q survived in %q", seq, line)
+			}
+		}
 	}
 }
