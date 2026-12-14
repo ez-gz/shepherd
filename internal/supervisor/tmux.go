@@ -664,10 +664,23 @@ func (t *Tmux) requireInteractiveTarget(ctx context.Context, session shepherd.Se
 }
 
 func (t *Tmux) Capture(ctx context.Context, session shepherd.Session, lines int) (string, error) {
+	return t.capture(ctx, session, lines, false)
+}
+
+func (t *Tmux) CaptureStyled(ctx context.Context, session shepherd.Session, lines int) (string, error) {
+	return t.capture(ctx, session, lines, true)
+}
+
+func (t *Tmux) capture(ctx context.Context, session shepherd.Session, lines int, styled bool) (string, error) {
 	if lines <= 0 {
 		lines = 80
 	}
-	output, err := t.run(ctx, nil, "capture-pane", "-p", "-J", "-S", fmt.Sprintf("-%d", lines), "-t", session.PaneID)
+	args := []string{"capture-pane", "-p"}
+	if styled {
+		args = append(args, "-e")
+	}
+	args = append(args, "-J", "-S", fmt.Sprintf("-%d", lines), "-t", session.PaneID)
+	output, err := t.run(ctx, nil, args...)
 	if err != nil {
 		return "", fmt.Errorf("capture session: %w", err)
 	}
@@ -1050,13 +1063,16 @@ func withoutNestedTmux(environment []string) []string {
 
 func cleanCapture(value string) string {
 	lines := strings.Split(strings.ReplaceAll(value, "\r", ""), "\n")
-	for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
+	isBlank := func(line string) bool {
+		return strings.TrimSpace(ansi.Strip(line)) == ""
+	}
+	for len(lines) > 0 && isBlank(lines[len(lines)-1]) {
 		lines = lines[:len(lines)-1]
 	}
-	if len(lines) > 0 && strings.HasPrefix(strings.TrimSpace(lines[len(lines)-1]), "Pane is dead (") {
+	if len(lines) > 0 && strings.HasPrefix(strings.TrimSpace(ansi.Strip(lines[len(lines)-1])), "Pane is dead (") {
 		lines = lines[:len(lines)-1]
 	}
-	for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
+	for len(lines) > 0 && isBlank(lines[len(lines)-1]) {
 		lines = lines[:len(lines)-1]
 	}
 	return strings.Join(lines, "\n")

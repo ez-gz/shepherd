@@ -93,6 +93,61 @@ func Sanitize(value string) string {
 	}, value)
 }
 
+// SanitizeSGR keeps valid 7-bit CSI SGR (...m) styling sequences while
+// dropping every other escape sequence (OSC, DCS, APC, PM, SOS, cursor moves,
+// private or intermediate CSI, 8-bit C1 sequences, malformed escapes) and every
+// C0/C1 control character except newlines and tabs. Untrusted pane output that
+// wants terminal colors must pass through here so nothing other than SGR can
+// reach the dashboard terminal.
+func SanitizeSGR(value string) string {
+	if value == "" {
+		return ""
+	}
+	var out strings.Builder
+	out.Grow(len(value))
+	var state byte
+	remaining := value
+	for len(remaining) > 0 {
+		seq, _, n, newState := ansi.DecodeSequence(remaining, state, nil)
+		if n <= 0 {
+			remaining = remaining[1:]
+			state = ansi.NormalState
+			continue
+		}
+		remaining = remaining[n:]
+		if state != ansi.NormalState || newState != ansi.NormalState {
+			state = newState
+			continue
+		}
+		if isSafeSGR(seq) {
+			out.WriteString(seq)
+			continue
+		}
+		if len(seq) > 0 && (seq[0] == ansi.ESC || (seq[0] >= 0x80 && seq[0] <= 0x9f)) {
+			continue
+		}
+		for _, r := range seq {
+			if r == '\n' || r == '\t' || !unicode.IsControl(r) {
+				out.WriteRune(r)
+			}
+		}
+	}
+	return out.String()
+}
+
+func isSafeSGR(seq string) bool {
+	if len(seq) < 3 || len(seq) > 256 || seq[0] != ansi.ESC || seq[1] != '[' || seq[len(seq)-1] != 'm' {
+		return false
+	}
+	for index := 2; index < len(seq)-1; index++ {
+		b := seq[index]
+		if (b < '0' || b > '9') && b != ';' && b != ':' {
+			return false
+		}
+	}
+	return true
+}
+
 // OneLine collapses sanitized text onto a single line, which is what a table
 // cell or a status row can actually hold. It is idempotent, so wrapping text
 // that was already flattened is harmless.

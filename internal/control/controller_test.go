@@ -67,13 +67,15 @@ func (r *memoryRepository) WithLifecycleLock(_ context.Context, operation func()
 }
 
 type fakeSupervisor struct {
-	mu       sync.Mutex
-	sessions []shepherd.Session
-	start    func(shepherd.StartRequest) (shepherd.Session, error)
-	exists   func(string, string) (bool, error)
-	send     func(shepherd.Session, string, bool) error
-	sendKeys func(shepherd.Session, []string, time.Duration) error
-	stopErr  error
+	mu            sync.Mutex
+	sessions      []shepherd.Session
+	start         func(shepherd.StartRequest) (shepherd.Session, error)
+	exists        func(string, string) (bool, error)
+	send          func(shepherd.Session, string, bool) error
+	sendKeys      func(shepherd.Session, []string, time.Duration) error
+	capture       func(shepherd.Session, int) (string, error)
+	captureStyled func(shepherd.Session, int) (string, error)
+	stopErr       error
 }
 
 func (f *fakeSupervisor) Bootstrap(context.Context) error { return nil }
@@ -129,7 +131,16 @@ func (f *fakeSupervisor) SendKeys(_ context.Context, session shepherd.Session, k
 	}
 	return nil
 }
-func (f *fakeSupervisor) Capture(context.Context, shepherd.Session, int) (string, error) {
+func (f *fakeSupervisor) Capture(_ context.Context, session shepherd.Session, lines int) (string, error) {
+	if f.capture != nil {
+		return f.capture(session, lines)
+	}
+	return "", nil
+}
+func (f *fakeSupervisor) CaptureStyled(_ context.Context, session shepherd.Session, lines int) (string, error) {
+	if f.captureStyled != nil {
+		return f.captureStyled(session, lines)
+	}
 	return "", nil
 }
 func (f *fakeSupervisor) Stop(_ context.Context, session shepherd.Session) error {
@@ -1053,6 +1064,28 @@ func TestOrphanRequiresExplicitAdoptionBeforeMembership(t *testing.T) {
 	}
 	if len(snapshot.Orphans) != 0 || len(snapshot.Sessions) != 1 {
 		t.Fatalf("post-adoption snapshot = %#v", snapshot)
+	}
+}
+
+func TestControllerCaptureAndCaptureStyledRouteSeparately(t *testing.T) {
+	id := "018f0000-0000-4000-8000-0000000000c2"
+	supervisor := &fakeSupervisor{
+		sessions: []shepherd.Session{{ID: id, Name: "shepherd-" + id, PaneID: "%1", Backend: shepherd.BackendNoAgent, Status: shepherd.StatusLive}},
+		capture: func(_ shepherd.Session, lines int) (string, error) {
+			return "plain", nil
+		},
+		captureStyled: func(_ shepherd.Session, lines int) (string, error) {
+			return "\x1b[31mstyled\x1b[0m", nil
+		},
+	}
+	controller := New(supervisor, newMemoryRepository(t.TempDir()), "shepherd-test")
+	plain, err := controller.Capture(context.Background(), id, 40)
+	if err != nil || plain != "plain" {
+		t.Fatalf("Capture() = (%q, %v), want (%q, nil)", plain, err, "plain")
+	}
+	styled, err := controller.CaptureStyled(context.Background(), id, 40)
+	if err != nil || styled != "\x1b[31mstyled\x1b[0m" {
+		t.Fatalf("CaptureStyled() = (%q, %v), want (%q, nil)", styled, err, "\x1b[31mstyled\x1b[0m")
 	}
 }
 

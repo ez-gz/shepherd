@@ -1574,7 +1574,7 @@ func fitPaneLine(value string, width int) string {
 	}
 	clipped := truncateANSI(value, width)
 	if strings.ContainsRune(clipped, '\x1b') {
-		clipped += ansi.ResetStyle
+		clipped = ensureTrailingReset(clipped)
 	}
 	return padANSI(clipped, width)
 }
@@ -1856,13 +1856,15 @@ func (m Model) renderDetailLines(width, height int) []string {
 	}
 	outputRoom := height - len(lines)
 	if outputRoom > 0 {
-		preview := m.preview
-		if !selected.Available() || selected.Status == control.StatusDegraded {
-			preview = unavailableMessage(selected)
-		} else if m.previewID != selected.ID {
-			preview = "loading terminal preview…"
+		var previewLines []string
+		switch {
+		case !selected.Available() || selected.Status == control.StatusDegraded:
+			previewLines = wrapLines(format.Sanitize(unavailableMessage(selected)), contentWidth)
+		case m.previewID != selected.ID:
+			previewLines = wrapLines("loading terminal preview…", contentWidth)
+		default:
+			previewLines = wrapLines(format.SanitizeSGR(m.preview), contentWidth)
 		}
-		previewLines := wrapLines(format.Sanitize(preview), contentWidth)
 		if len(previewLines) == 0 {
 			previewLines = []string{"terminal preview is empty"}
 		}
@@ -1870,7 +1872,7 @@ func (m Model) renderDetailLines(width, height int) []string {
 			previewLines = previewLines[len(previewLines)-outputRoom:]
 		}
 		for _, line := range previewLines {
-			lines = append(lines, " "+truncatePlain(line, contentWidth))
+			lines = append(lines, " "+truncatePreviewLine(line, contentWidth))
 		}
 	}
 	for len(lines) < height {
@@ -2453,7 +2455,7 @@ func (m Model) capturePreviewCmd(generation uint64, id string) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
 		defer cancel()
-		preview, err := m.controller.Capture(ctx, id, 120)
+		preview, err := m.controller.CaptureStyled(ctx, id, 120)
 		return previewMsg{generation: generation, id: id, text: preview, err: err}
 	}
 }
@@ -2725,28 +2727,123 @@ func wrapLines(value string, width int) []string {
 	if width <= 0 || value == "" {
 		return nil
 	}
-	var result []string
+	var (
+		result []string
+		active sgrState
+	)
 	for _, sourceLine := range strings.Split(value, "\n") {
-		line := strings.TrimRight(sourceLine, " \t")
-		if line == "" {
+		if strings.TrimSpace(ansi.Strip(sourceLine)) == "" {
+			active.consume(sourceLine)
 			result = append(result, "")
 			continue
 		}
-		for lipgloss.Width(line) > width {
-			candidate := ansi.Cut(line, 0, width)
-			cut := len(candidate)
-			if index := strings.LastIndexAny(candidate, " \t"); index > width/3 {
-				cut = index
+		wrapped := ansi.Wrap(strings.TrimRight(sourceLine, " \t"), width, "")
+		for _, segment := range strings.Split(wrapped, "\n") {
+			prefix := active.prefix()
+			active.consume(segment)
+			line := prefix + segment
+			if strings.ContainsRune(line, '\x1b') {
+				line = ensureTrailingReset(line)
 			}
-			result = append(result, strings.TrimRight(line[:cut], " \t"))
-			line = strings.TrimLeft(line[cut:], " \t")
+			result = append(result, line)
 		}
-		result = append(result, line)
 	}
-	for len(result) > 0 && strings.TrimSpace(result[len(result)-1]) == "" {
+	for len(result) > 0 && strings.TrimSpace(ansi.Strip(result[len(result)-1])) == "" {
 		result = result[:len(result)-1]
 	}
 	return result
+}
+
+func truncatePreviewLine(value string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	if strings.ContainsRune(value, '\x1b') {
+		return ensureTrailingReset(truncateANSI(value, width))
+	}
+	return truncatePlain(value, width)
+}
+
+type sgrState struct {
+	codes []string
+}
+
+func (s *sgrState) consume(value string) {
+	var state byte
+	remaining := value
+	for len(remaining) > 0 {
+		seq, _, n, newState := ansi.DecodeSequence(remaining, state, nil)
+		if n <= 0 {
+			remaining = remaining[1:]
+			state = ansi.NormalState
+			continue
+		}
+		remaining = remaining[n:]
+		if state != ansi.NormalState || newState != ansi.NormalState {
+			state = newState
+			continue
+		}
+		if len(seq) >= 3 && seq[0] == ansi.ESC && seq[1] == '[' && seq[len(seq)-1] == 'm' {
+			s.apply(seq[2 : len(seq)-1])
+		}
+	}
+}
+
+func (s *sgrState) apply(params string) {
+	if params == "" {
+		s.codes = nil
+		return
+	}
+	tokens := strings.Split(params, ";")
+	for i := 0; i < len(tokens); {
+		tok := tokens[i]
+		if tok == "" || tok == "0" {
+			s.codes = nil
+			i++
+			continue
+		}
+		unit := tok
+		step := 1
+		if (tok == "38" || tok == "48" || tok == "58") && i+1 < len(tokens) {
+			switch tokens[i+1] {
+			case "5":
+				if i+2 < len(tokens) {
+					unit = strings.Join(tokens[i:i+3], ";")
+					step = 3
+				}
+			case "2":
+				if i+4 < len(tokens) {
+					unit = strings.Join(tokens[i:i+5], ";")
+					step = 5
+				}
+			}
+		}
+		i += step
+		if len(s.codes) == 0 || s.codes[len(s.codes)-1] != unit {
+			s.codes = append(s.codes, unit)
+			if len(s.codes) > 16 {
+				s.codes = append(s.codes[:0], s.codes[len(s.codes)-16:]...)
+			}
+		}
+	}
+}
+
+func (s *sgrState) prefix() string {
+	if len(s.codes) == 0 {
+		return ""
+	}
+	return "\x1b[" + strings.Join(s.codes, ";") + "m"
+}
+
+func ensureTrailingReset(value string) string {
+	if endsWithSGRReset(value) {
+		return value
+	}
+	return value + ansi.ResetStyle
+}
+
+func endsWithSGRReset(value string) bool {
+	return strings.HasSuffix(value, ansi.ResetStyle) || strings.HasSuffix(value, "\x1b[0m")
 }
 
 func truncatePlain(value string, width int) string {
