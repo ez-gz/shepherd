@@ -26,7 +26,7 @@ package ui
 // config and config may not import ui, so the comparison lives here.
 var boundChords = []string{
 	// Lifecycle, screens, and panels.
-	"ctrl+c", "ctrl+g", "ctrl+s", "ctrl+x", "esc", "f1", "f2", "f3", "?",
+	"ctrl+c", "ctrl+g", "ctrl+l", "ctrl+s", "ctrl+x", "esc", "f1", "f2", "f3", "?",
 
 	// Organizing, which reads the selected row for its noun.
 	"ctrl+n", "ctrl+o", "ctrl+r", "ctrl+t", archiveChord, "shift+down", "shift+up",

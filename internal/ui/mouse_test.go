@@ -55,7 +55,11 @@ func TestMouseClickUsesScrolledListViewport(t *testing.T) {
 	rows := model.rows()
 	model.cursor = len(rows) - 1
 	model.selected = rows[model.cursor].key
-	start := model.listViewportStart(rows)
+	list := model.dashboardLayout().list
+	start, ok := model.listGeometry(rows, list.width, list.height).rowAtY(0)
+	if !ok {
+		t.Fatal("viewport top did not map to a row")
+	}
 
 	updated, _ := model.Update(tea.MouseClickMsg(tea.Mouse{X: 10, Y: dashboardListTop, Button: tea.MouseLeft}))
 	model = updated.(Model)
@@ -243,6 +247,7 @@ func mouseTestModel(t *testing.T) (Model, *fakeController) {
 	t.Helper()
 	model, controller := newTestModel("/tmp", shepherd.BackendCodex)
 	model.width, model.height = 80, 24
+	model.settings.ListStyle = "classic"
 	now := time.Now()
 	container := testWorkstream("workstream-mouse", "Mouse", []string{"/tmp"}, now)
 	sessions := []control.Session{

@@ -9,6 +9,7 @@ import (
 	"unicode"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/ez-gz/shepherd/internal/shepherd"
 )
 
 const (
@@ -32,6 +33,266 @@ type NativeStatusUpdate struct {
 	// Display is written back to Claude only for statusLine callbacks. Hook
 	// callbacks must stay silent because stdout from some hooks enters context.
 	Display string
+}
+
+// NativeFields holds the structured fields extracted from a runner-published
+// NativeStatus line. Every field is empty when not published by the runner;
+// Shepherd never infers these from terminal pane text.
+type NativeFields struct {
+	State   string
+	Model   string
+	Effort  string
+	Context string
+}
+
+// ParseNativeStatus extracts structured fields from the bounded NativeStatus
+// string published by Claude (ReadClaudeStatus + supervisor join, separated by
+// " · ") or Codex (CodexTerminalTitleOverride, separated by " | ").
+// Unrecognized segments and no-agent inputs are dropped cleanly so callers only
+// see runner-published metadata and never dump raw unparseable strings.
+func ParseNativeStatus(backend shepherd.Backend, status string) NativeFields {
+	clean := BoundedNativeStatus(status)
+	if clean == "" {
+		return NativeFields{}
+	}
+	switch backend {
+	case shepherd.BackendClaude:
+		return parseClaudeNativeStatus(clean)
+	case shepherd.BackendCodex:
+		return parseCodexNativeStatus(clean)
+	default:
+		return NativeFields{}
+	}
+}
+
+func parseClaudeNativeStatus(clean string) NativeFields {
+	parts := strings.Split(clean, " · ")
+	var (
+		fields         NativeFields
+		candidateModel string
+		sawMetric      bool
+		pastModel      bool
+	)
+	for index, raw := range parts {
+		part := strings.TrimSpace(raw)
+		if part == "" {
+			continue
+		}
+		if index == 0 {
+			if state, ok := parseClaudeState(part); ok {
+				fields.State = state
+				continue
+			}
+		}
+		if isClaudeContextMetric(part) {
+			if fields.Context == "" {
+				fields.Context = part
+			}
+			sawMetric = true
+			pastModel = true
+			continue
+		}
+		if isIgnoredClaudeMetric(part) {
+			sawMetric = true
+			pastModel = true
+			continue
+		}
+		if effort, ok := parseEffortLevel(part); ok {
+			if fields.Effort == "" {
+				fields.Effort = effort
+			}
+			sawMetric = true
+			pastModel = true
+			continue
+		}
+		if !pastModel && candidateModel == "" {
+			candidateModel = part
+			pastModel = true
+		}
+	}
+	if candidateModel != "" && (fields.State != "" || sawMetric) {
+		fields.Model = candidateModel
+	}
+	return fields
+}
+
+func parseCodexNativeStatus(clean string) NativeFields {
+	parts := strings.Split(clean, " | ")
+	if len(parts) == 0 {
+		return NativeFields{}
+	}
+	var fields NativeFields
+	if state, ok := parseCodexState(parts[0]); ok {
+		fields.State = state
+	}
+	if len(parts) == 1 {
+		return fields
+	}
+
+	var (
+		candidateModel  string
+		candidateEffort string
+		sawMetric       bool
+		pastModel       bool
+	)
+	for _, raw := range parts[1:] {
+		part := strings.TrimSpace(raw)
+		if part == "" {
+			continue
+		}
+		if ctx, ok := parseCodexContext(part); ok {
+			if fields.Context == "" {
+				fields.Context = ctx
+			}
+			sawMetric = true
+			pastModel = true
+			continue
+		}
+		if isCodexTokenCount(part) {
+			sawMetric = true
+			pastModel = true
+			continue
+		}
+		if !pastModel && candidateModel == "" {
+			if effort, ok := parseEffortLevel(part); ok {
+				if fields.Effort == "" {
+					fields.Effort = effort
+				}
+				pastModel = true
+				continue
+			}
+			candidateModel, candidateEffort = splitCodexModelAndEffort(part)
+			pastModel = true
+		}
+	}
+	if candidateModel != "" && (fields.State != "" || candidateEffort != "" || sawMetric) {
+		fields.Model = candidateModel
+		if candidateEffort != "" && fields.Effort == "" {
+			fields.Effort = candidateEffort
+		}
+	}
+	return fields
+}
+
+func parseClaudeState(value string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "needs input":
+		return "Needs input", true
+	case "ready":
+		return "Ready", true
+	case "done":
+		return "Done", true
+	case "working":
+		return "Working", true
+	case "error":
+		return "Error", true
+	default:
+		return "", false
+	}
+}
+
+func parseCodexState(value string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "ready":
+		return "Ready", true
+	case "working", "running", "thinking":
+		return "Working", true
+	case "needs input", "waiting", "approval":
+		return "Needs input", true
+	default:
+		return "", false
+	}
+}
+
+func parseEffortLevel(value string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "none", "low", "medium", "high", "xhigh", "max":
+		return strings.ToLower(strings.TrimSpace(value)), true
+	default:
+		return "", false
+	}
+}
+
+func splitCodexModelAndEffort(value string) (string, string) {
+	trimmed := strings.TrimSpace(value)
+	if idx := strings.LastIndexByte(trimmed, ' '); idx > 0 {
+		if effort, ok := parseEffortLevel(trimmed[idx+1:]); ok {
+			if model := strings.TrimSpace(trimmed[:idx]); model != "" {
+				return model, effort
+			}
+		}
+	}
+	return trimmed, ""
+}
+
+func parseCodexContext(value string) (string, bool) {
+	trimmed := strings.TrimSpace(value)
+	lower := strings.ToLower(trimmed)
+	if !strings.HasPrefix(lower, "context ") || !strings.HasSuffix(lower, "% used") {
+		return "", false
+	}
+	num := strings.TrimSpace(trimmed[len("context ") : len(trimmed)-len("% used")])
+	if !isDecimalNumber(num) {
+		return "", false
+	}
+	return num + "% ctx", true
+}
+
+func isCodexTokenCount(value string) bool {
+	trimmed := strings.TrimSpace(value)
+	lower := strings.ToLower(trimmed)
+	if !strings.HasSuffix(lower, " used") {
+		return false
+	}
+	qty := strings.TrimSpace(trimmed[:len(trimmed)-len(" used")])
+	if qty == "" {
+		return false
+	}
+	switch qty[len(qty)-1] {
+	case 'K', 'k', 'M', 'm', 'B', 'b':
+		qty = qty[:len(qty)-1]
+	}
+	return isDecimalNumber(qty)
+}
+
+func isClaudeContextMetric(value string) bool {
+	if !strings.HasSuffix(value, "% ctx") {
+		return false
+	}
+	prefix := strings.TrimSpace(strings.TrimSuffix(value, "% ctx"))
+	return isDecimalNumber(prefix)
+}
+
+func isIgnoredClaudeMetric(value string) bool {
+	if strings.HasPrefix(value, "$") {
+		return true
+	}
+	if strings.HasSuffix(value, " tok") || strings.HasSuffix(value, " tokens") {
+		return true
+	}
+	return false
+}
+
+func isDecimalNumber(value string) bool {
+	if value == "" {
+		return false
+	}
+	digits := 0
+	dots := 0
+	for _, r := range value {
+		switch {
+		case r >= '0' && r <= '9':
+			digits++
+		case r == '.':
+			dots++
+			if dots > 1 {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return digits > 0
 }
 
 // ClaudeSettings returns an inline, session-local settings layer. It is passed

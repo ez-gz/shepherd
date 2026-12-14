@@ -526,3 +526,84 @@ func TestBriefCommandSourceBoundsDefaultWhenOmitted(t *testing.T) {
 		t.Fatalf("defaulted bounds = %#v", source)
 	}
 }
+
+func TestListStyleLoadsAsNormalizedFreeString(t *testing.T) {
+	store := Store{Path: filepath.Join(t.TempDir(), "config.json")}
+	// Unknown future style name must still load cleanly so older binaries can start.
+	if err := os.WriteFile(store.Path, []byte(`{"list_style": "  Future-Design-C  "}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load() failed on unknown list_style: %v", err)
+	}
+	if settings.ListStyle != "future-design-c" {
+		t.Fatalf("ListStyle = %q, want %q", settings.ListStyle, "future-design-c")
+	}
+
+	// Non-string list_style is rejected.
+	if err := os.WriteFile(store.Path, []byte(`{"list_style": 42}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Load(); err == nil {
+		t.Fatal("Load() accepted non-string list_style")
+	}
+}
+
+func TestSaveListStylePatchesOnlyOneKeyAndProtectsMalformedFiles(t *testing.T) {
+	dir := t.TempDir()
+	store := Store{Path: filepath.Join(dir, "config.json")}
+	t.Setenv("SHEPHERD_DEFAULT_RUNNER", "claude")
+
+	// Creating a fresh file writes only list_style and never bakes env overrides.
+	if err := store.SaveListStyle("  A "); err != nil {
+		t.Fatalf("SaveListStyle(fresh) error = %v", err)
+	}
+	raw, err := os.ReadFile(store.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "default_runner") {
+		t.Fatalf("SaveListStyle baked env override into config.json:\n%s", raw)
+	}
+	info, err := os.Stat(store.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("config permissions = %o, want 0600", info.Mode().Perm())
+	}
+	loaded, err := store.Load()
+	if err != nil || loaded.ListStyle != "a" {
+		t.Fatalf("Load() after fresh SaveListStyle = (%q, %v)", loaded.ListStyle, err)
+	}
+
+	// Patching an existing file preserves all other keys.
+	existing := "{\n  \"default_runner\": \"claude\",\n  \"automatic_title\": true\n}\n"
+	if err := os.WriteFile(store.Path, []byte(existing), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveListStyle("classic"); err != nil {
+		t.Fatalf("SaveListStyle(patch) error = %v", err)
+	}
+	loaded, err = store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.ListStyle != "classic" || loaded.DefaultRunner != "claude" || !loaded.AutomaticTitle {
+		t.Fatalf("patched config lost fields: %+v", loaded)
+	}
+
+	// Refuses to overwrite malformed JSON.
+	broken := "{not valid json"
+	if err := os.WriteFile(store.Path, []byte(broken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveListStyle("b"); err == nil {
+		t.Fatal("SaveListStyle overwrote malformed JSON")
+	}
+	after, err := os.ReadFile(store.Path)
+	if err != nil || string(after) != broken {
+		t.Fatalf("malformed file was modified: %q (err=%v)", after, err)
+	}
+}

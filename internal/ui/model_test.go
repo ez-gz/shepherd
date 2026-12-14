@@ -172,6 +172,7 @@ func TestNewWithSelectedSessionRestoresGuideAfterInitialSnapshot(t *testing.T) {
 func TestSessionRowKeepsRuntimeVisibleAtEightyColumns(t *testing.T) {
 	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
 	model.width = 80
+	model.settings.ListStyle = "classic"
 	session := testDurableSession("018f0000-0000-4000-8000-000000000003", "", shepherd.BackendCodex, "a task long enough to compete with the runtime column for space", "/tmp", time.Now())
 	session.Runtime.StartedAt = time.Now().Add(-2 * time.Minute)
 	row := model.renderSessionRow(session, false)
@@ -185,6 +186,7 @@ func TestSessionRowKeepsRuntimeVisibleAtEightyColumns(t *testing.T) {
 
 func TestNarrowSessionRowsPreserveStatusAndTitleBeforeMetadata(t *testing.T) {
 	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
+	model.settings.ListStyle = "classic"
 	session := testDurableSession("018f0000-0000-4000-8000-000000000003", "", shepherd.BackendCodex, "initial task", "/tmp", time.Now())
 	session.Record.Title = "Release Linux build"
 
@@ -204,6 +206,7 @@ func TestNarrowSessionRowsPreserveStatusAndTitleBeforeMetadata(t *testing.T) {
 
 func TestMediumSessionRowsRestoreRunnerWithoutCrowdingOutTitle(t *testing.T) {
 	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
+	model.settings.ListStyle = "classic"
 	model.width = sessionRowRunnerMinWidth
 	session := testDurableSession("018f0000-0000-4000-8000-000000000003", "", shepherd.BackendCodex, "initial task", "/tmp", time.Now())
 	session.Record.Title = "Release Linux build"
@@ -226,6 +229,7 @@ func TestMediumSessionRowsRestoreRunnerWithoutCrowdingOutTitle(t *testing.T) {
 // The move mark widens the row prefix, so it is exercised in both states.
 func TestWideRowsStayInsideThePane(t *testing.T) {
 	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
+	model.settings.ListStyle = "classic"
 	session := testDurableSession("018f0000-0000-4000-8000-000000000005", "", shepherd.BackendNoAgent, "initial task", "/tmp", time.Now())
 	session.Record.Title = strings.Repeat("a very long title ", 12)
 
@@ -273,6 +277,7 @@ func TestMarkedSessionStaysIdentifiableAfterTheCursorLeaves(t *testing.T) {
 func TestSelectedRowHasExplicitMarkerAndContinuousWidth(t *testing.T) {
 	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
 	model.width = 80
+	model.settings.ListStyle = "classic"
 	session := testDurableSession("018f0000-0000-4000-8000-000000000004", "", shepherd.BackendNoAgent, "scratch shell", "/tmp", time.Now())
 	selected := model.renderSessionRow(session, true)
 	unselected := model.renderSessionRow(session, false)
@@ -290,6 +295,7 @@ func TestSelectedRowHasExplicitMarkerAndContinuousWidth(t *testing.T) {
 func TestSessionViewsRenderTitleBeforeLatestMessageSentThroughShepherd(t *testing.T) {
 	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
 	model.width, model.height = 220, 30
+	model.settings.ListStyle = "classic"
 	session := testDurableSession("018f0000-0000-4000-8000-000000000005", "", shepherd.BackendCodex, "initial task", "/tmp", time.Now())
 	session.Record.Title = "release linux build"
 	session.LastUserMessage = "most recent follow-up"
@@ -1143,6 +1149,7 @@ func TestSplitLayoutClipsANSIStylesAcrossDivider(t *testing.T) {
 func TestSplitLayoutPgDownStepsByFullListHeight(t *testing.T) {
 	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
 	model.width, model.height = 120, 24
+	model.settings.ListStyle = "classic"
 	now := time.Now()
 	container := testWorkstream("018f0000-0000-4000-8000-00000000006d", "Long", []string{"/tmp"}, now)
 	model.snapshot.Workstreams = []workstream.Workstream{container}
