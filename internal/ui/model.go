@@ -139,6 +139,7 @@ type Model struct {
 	snapshot      control.Snapshot
 	overview      overviewModel
 	cursor        int
+	listScroll    int
 	selected      string
 	collapsed     map[string]bool
 	rootIndex     map[string]int
@@ -228,13 +229,17 @@ type Model struct {
 }
 
 func New(controller control.Service, root string, backend shepherd.Backend, store config.Store, settings config.Config) Model {
-	return Model{
+	model := Model{
 		controller: controller, root: root, backend: backend, store: store, settings: settings,
 		overview: newOverviewModel(control.Snapshot{}), collapsed: make(map[string]bool), rootIndex: make(map[string]int),
 		automaticTitles: make(map[string]string), automaticTitleTried: make(map[string]bool),
 		automaticTitleScanned: make(map[string]time.Time), generateAutomaticTitle: defaultAutomaticTitle,
 		now: time.Now,
 	}
+	if resolved, ok := resolveRowRenderer(model.settings.ListStyle); !ok {
+		model.notice = fmt.Sprintf("unknown list_style %q · using %s", model.settings.ListStyle, resolved.Label())
+	}
+	return model
 }
 
 // clock reads the model's clock, defaulting to the real one so a Model built
@@ -323,6 +328,12 @@ type settingsMsg struct {
 
 type settingsEditorMsg struct{ err error }
 
+type listStyleSavedMsg struct {
+	name  string
+	label string
+	err   error
+}
+
 type workstreamMsg struct {
 	action       string
 	item         workstream.Workstream
@@ -354,6 +365,7 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	switch message := message.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = message.Width, message.Height
+		m.syncListScroll()
 		return m, nil
 
 	case initialSnapshotMsg:
@@ -549,8 +561,19 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.automaticTitleActive = ""
 			m.automaticTitleFailure = ""
 		}
+		m.syncListScroll()
 		m.errorText = ""
-		m.notice = "settings reloaded · brief applies now, commands to new sessions"
+		if resolved, ok := resolveRowRenderer(m.settings.ListStyle); !ok {
+			m.notice = fmt.Sprintf("settings reloaded · unknown list_style %q, using %s", m.settings.ListStyle, resolved.Label())
+		} else {
+			m.notice = "settings reloaded · brief applies now, commands to new sessions"
+		}
+		return m, nil
+
+	case listStyleSavedMsg:
+		if message.err != nil {
+			m.notice = fmt.Sprintf("list style · %s (not saved: %s)", message.label, format.OneLine(message.err.Error()))
+		}
 		return m, nil
 
 	case settingsEditorMsg:
@@ -747,6 +770,13 @@ func (m Model) handleKey(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.notice, m.errorText = "", ""
 		return m, nil
 
+	case "ctrl+l":
+		next := nextRowRenderer(m.settings.ListStyle)
+		m.settings.ListStyle = next.Name()
+		m.syncListScroll()
+		m.notice = "list style · " + next.Label() + " · Ctrl-L to cycle"
+		return m, m.saveListStyleCmd(next.Name(), next.Label())
+
 	case "f3":
 		// One catch-all re-read. Snapshot and preview are already polled every
 		// second; the artifact context is cached until the selection moves, so
@@ -842,16 +872,21 @@ func (m Model) handleKey(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.selectionLocked() {
 			return m.reportSelectionLock()
 		}
-		return m.moveSelection(-max(1, m.listHeight()-1))
+		layout := m.dashboardLayout()
+		geom := m.listGeometry(m.rows(), layout.list.width, layout.list.height)
+		return m.moveSelection(geom.pageTarget(m.cursor, -1) - m.cursor)
 
 	case "pgdown":
 		if m.selectionLocked() {
 			return m.reportSelectionLock()
 		}
-		return m.moveSelection(max(1, m.listHeight()-1))
+		layout := m.dashboardLayout()
+		geom := m.listGeometry(m.rows(), layout.list.width, layout.list.height)
+		return m.moveSelection(geom.pageTarget(m.cursor, 1) - m.cursor)
 
 	case "left":
 		if len(m.input) == 0 && m.toggleSelectedGroup(true) {
+			m.syncListScroll()
 			return m, nil
 		}
 		if m.inputCursor > 0 {
@@ -862,6 +897,7 @@ func (m Model) handleKey(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	case "right":
 		if len(m.input) == 0 && m.toggleSelectedGroup(false) {
+			m.syncListScroll()
 			return m, nil
 		}
 		if m.inputCursor < len(m.input) {
@@ -914,6 +950,7 @@ func (m Model) handleKey(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		row, ok := m.selectedRow()
 		if ok && (row.kind == rowWorkstream || row.kind == rowOrphanHeader) {
 			m.collapsed[row.key] = !m.collapsed[row.key]
+			m.syncListScroll()
 			return m, nil
 		}
 		selected, ok := m.selectedSession()
@@ -1644,20 +1681,39 @@ func (m Model) renderWorkstreamLines(width, height int) []string {
 		}
 		return lines
 	}
-	start := m.listViewportStart(rows)
-	end := min(len(rows), start+height)
+	renderer := m.activeRowRenderer()
+	geom := buildListGeometry(rows, width, height, renderer, m.cursor, m.listScroll)
+	now := m.clock()
+	viewEnd := geom.scrollTop + height
 	lines := make([]string, 0, height)
-	for index := start; index < end; index++ {
-		row := rows[index]
+	for _, span := range geom.spans {
+		if span.top+span.height <= geom.scrollTop {
+			continue
+		}
+		if span.top >= viewEnd {
+			break
+		}
+		row := rows[span.rowIndex]
 		selected := row.key == m.selected
+		var rowLines []string
 		switch row.kind {
 		case rowWorkstream, rowOrphanHeader:
-			lines = append(lines, m.renderWorkstreamRow(row, selected, width))
+			rowLines = []string{m.renderWorkstreamRow(row, selected, width)}
 		case rowSession, rowOrphan:
 			if session, ok := m.session(row.sessionID); ok {
-				lines = append(lines, m.renderSessionRowAtWidth(session, selected, width))
+				ctx := m.rowCtx(width, selected, session.ID == m.markedSession)
+				rowLines = renderer.Render(m.sessionView(session, now), ctx)
 			}
 		}
+		for len(rowLines) < span.height {
+			rowLines = append(rowLines, "")
+		}
+		if len(rowLines) > span.height {
+			rowLines = rowLines[:span.height]
+		}
+		clipStart := max(0, geom.scrollTop-span.top)
+		clipEnd := min(len(rowLines), viewEnd-span.top)
+		lines = append(lines, rowLines[clipStart:clipEnd]...)
 	}
 	for len(lines) < height {
 		lines = append(lines, "")
@@ -1697,7 +1753,7 @@ func (m Model) renderWorkstreamRow(row listRow, selected bool, width int) string
 	root := m.rootSummary(row)
 	activity := ""
 	if !latest.IsZero() {
-		activity = format.RelativeTime(latest, time.Now())
+		activity = format.RelativeTime(latest, m.clock())
 	}
 	plain := marker + " " + twist + " " + name + "  " + counts
 	if root != "" {
@@ -1726,71 +1782,24 @@ const (
 	rowRootWidth = 12
 )
 
+func (m Model) rowCtx(width int, selected, marked bool) RowCtx {
+	return RowCtx{
+		Width:    width,
+		Selected: selected,
+		Focused:  m.screen == screenDashboard && m.overlay == overlayNone && !m.selectionLocked(),
+		Marked:   marked,
+		Theme:    defaultRowTheme(),
+	}
+}
+
 func (m Model) renderSessionRow(session control.Session, selected bool) string {
 	return m.renderSessionRowAtWidth(session, selected, m.listWidth())
 }
 
 func (m Model) renderSessionRowAtWidth(session control.Session, selected bool, width int) string {
-	icon, status := statusLabel(session)
-	iconStyle := mutedStyle
-	if session.Alive() {
-		iconStyle = liveStyle
-	} else if code, ok := session.ExitCode(); (ok && code != 0) || session.Status == control.StatusStartFailed {
-		iconStyle = failedStyle
-	}
-	const runnerWidth = 8
-	marker := " "
-	if selected {
-		marker = "›"
-	}
-	// A marked session has to stay identifiable after the cursor leaves it,
-	// because completing the move means selecting a different row.
-	mark := " "
-	markStyle := mutedStyle
-	if session.ID == m.markedSession {
-		mark, markStyle = "◆", noticeStyle
-	}
-	if width < sessionRowRichMinWidth {
-		prefix := marker + " " + markStyle.Render(mark) + " " + iconStyle.Render(icon) + " "
-		if width >= sessionRowRunnerMinWidth {
-			prefix += padANSI(backendStyle(session.Backend).Render(string(session.Backend)), runnerWidth) + " "
-		}
-		prefix += padANSI(mutedStyle.Render(truncatePlain(status, 11)), 11) + " "
-		taskWidth := max(1, width-ansi.StringWidth(prefix))
-		row := prefix + padPlain(m.sessionRowSummary(session, taskWidth), taskWidth)
-		row = padANSI(truncateANSI(row, width), width)
-		if selected {
-			return selectedStyle.Render(ansi.Strip(row))
-		}
-		return row
-	}
-	// 35 columns of prefix (marker, icon, runner, short id, state) plus the
-	// nine-column runtime suffix. This used to read 42, two short of what the
-	// row actually builds, so every row overflowed by two columns and the final
-	// truncate clipped the tail of the runtime — a session alive ten hours or
-	// more rendered "23h59" instead of "23h59m".
-	fixedWidth := 44
-	path := ""
-	if width >= 96 {
-		path = truncatePlain(format.OneLine(filepath.Base(session.Root)), rowRootWidth)
-		fixedWidth += rowRootWidth + 2
-	}
-	taskWidth := max(1, width-fixedWidth)
-	task := m.sessionRowSummary(session, taskWidth)
-	row := marker + " " + markStyle.Render(mark) + " " + iconStyle.Render(icon) + " " +
-		padANSI(backendStyle(session.Backend).Render(string(session.Backend)), runnerWidth) + " " +
-		padPlain(format.ShortID(session.ID), 7) + " " +
-		padANSI(mutedStyle.Render(truncatePlain(status, 11)), 11) + " " +
-		padPlain(task, taskWidth)
-	if path != "" {
-		row += "  " + padANSI(mutedStyle.Render(path), rowRootWidth)
-	}
-	row += "  " + padANSI(mutedStyle.Render(format.Duration(session.RuntimeDuration(time.Now()))), 7)
-	row = padANSI(truncateANSI(row, width), width)
-	if selected {
-		return selectedStyle.Render(ansi.Strip(row))
-	}
-	return row
+	view := m.sessionView(session, m.clock())
+	ctx := m.rowCtx(width, selected, session.ID == m.markedSession)
+	return strings.Join(m.activeRowRenderer().Render(view, ctx), "\n")
 }
 
 func (m Model) renderDetails() string {
@@ -2015,6 +2024,7 @@ func (m Model) settingsLines() []string {
 		mutedStyle.Render(" state    ") + state,
 		mutedStyle.Render(" app data ") + truncatePlain(format.OneLine(format.CompactPath(m.snapshot.StatePath)), max(1, m.width-10)),
 		mutedStyle.Render(" startup default  ") + backendStyle(m.settings.DefaultRunner).Render(string(m.settings.DefaultRunner)),
+		mutedStyle.Render(" list style       ") + m.activeRowRenderer().Label() + mutedStyle.Render(" (Ctrl-L cycles)"),
 		m.automaticTitleSettingsLine(),
 		"", lipgloss.NewStyle().Bold(true).Render(" composer keys"),
 		mutedStyle.Render(" commit ") + "Enter sends to the destination shown in the composer",
@@ -2084,7 +2094,7 @@ func (m Model) rows() []listRow {
 func (m *Model) restoreSelection() {
 	rows := m.rows()
 	if len(rows) == 0 {
-		m.cursor, m.selected = 0, ""
+		m.cursor, m.listScroll, m.selected = 0, 0, ""
 		return
 	}
 	// A freshly created workstream becomes the selection as soon as it lands in
@@ -2097,6 +2107,7 @@ func (m *Model) restoreSelection() {
 		for index, row := range rows {
 			if row.key == m.selected {
 				m.cursor = index
+				m.syncListScroll()
 				return
 			}
 		}
@@ -2105,12 +2116,14 @@ func (m *Model) restoreSelection() {
 		for index, row := range rows {
 			if row.key == ungroupedKey {
 				m.cursor, m.selected = index, row.key
+				m.syncListScroll()
 				return
 			}
 		}
 	}
 	m.cursor = min(max(0, m.cursor), len(rows)-1)
 	m.selected = rows[m.cursor].key
+	m.syncListScroll()
 }
 
 func (m *Model) selectRowKey(key string) {
@@ -2145,6 +2158,7 @@ func (m Model) moveSelection(delta int) (tea.Model, tea.Cmd) {
 	}
 	m.cursor = min(len(rows)-1, max(0, m.cursor+delta))
 	m.selected = rows[m.cursor].key
+	m.syncListScroll()
 	m.previewID = ""
 	m.alignRootToSelection()
 	// Notes and files are read when the selection lands on a new workstream and
@@ -2507,6 +2521,16 @@ func (m Model) loadSettingsCmd() tea.Cmd {
 	return func() tea.Msg {
 		settings, err := m.store.Load()
 		return settingsMsg{settings: settings, err: err}
+	}
+}
+
+func (m Model) saveListStyleCmd(name, label string) tea.Cmd {
+	if strings.TrimSpace(m.store.Path) == "" {
+		return nil
+	}
+	store := m.store
+	return func() tea.Msg {
+		return listStyleSavedMsg{name: name, label: label, err: store.SaveListStyle(name)}
 	}
 }
 

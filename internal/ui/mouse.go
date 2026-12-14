@@ -102,8 +102,9 @@ func (m Model) listRowAt(x, y int) (int, listRow, bool) {
 		return 0, listRow{}, false
 	}
 	rows := m.rows()
-	index := m.listViewportStart(rows) + (y - list.y)
-	if index < 0 || index >= len(rows) {
+	geom := m.listGeometry(rows, list.width, list.height)
+	index, ok := geom.rowAtY(y - list.y)
+	if !ok || index < 0 || index >= len(rows) {
 		return 0, listRow{}, false
 	}
 	return index, rows[index], true

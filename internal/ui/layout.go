@@ -216,15 +216,3 @@ func (m Model) detailHeight() int {
 func (m Model) detailWidth() int {
 	return m.dashboardLayout().detail.width
 }
-
-func (m Model) listViewportStart(rows []listRow) int {
-	height := m.dashboardLayout().list.height
-	start := 0
-	if m.cursor >= height {
-		start = m.cursor - height + 1
-	}
-	if start+height > len(rows) {
-		start = max(0, len(rows)-height)
-	}
-	return start
-}

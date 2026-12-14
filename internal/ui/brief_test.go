@@ -20,6 +20,7 @@ import (
 func briefTestModel(width int) Model {
 	model, _ := newTestModel("/tmp", shepherd.BackendCodex)
 	model.width = width
+	model.settings.ListStyle = "classic"
 	return model
 }
 
@@ -201,6 +202,7 @@ func TestConfiguredSourceReachesTheRowMarkedApproximate(t *testing.T) {
 func TestTheDefaultDetailPrefersWhatTheRunnerIsDoing(t *testing.T) {
 	model, _ := newTestModel("/tmp", shepherd.BackendClaude)
 	model.width, model.height = 220, 30
+	model.settings.ListStyle = "classic"
 	model.settings.Brief = config.Default().Brief
 
 	session := briefTestSession("Fix flaky OAuth tests", "investigate", "also check the retry")

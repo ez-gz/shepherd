@@ -135,6 +135,7 @@ func (m Model) helpContentLines() []string {
 		{"Backspace / Ctrl-H", "Delete the previous character; Delete removes the next one."},
 		{"Ctrl-W / Ctrl-U", "Delete the previous word, or clear text back to the current line start."},
 		{"Ctrl-G", "Enter resize mode; ← / → move the vertical split divider (Shift-←/→ or PgUp/PgDn faster), r restores automatic sizing, and Ctrl-G, Enter, or Esc exits. Narrow terminals fall back to a stacked layout resized with ↑ / ↓."},
+		{"Ctrl-L", "Cycle the session list style (two-line B → compact chips A → classic) and save the choice to settings."},
 		{"Ctrl-X twice", "Stop an available runtime while keeping its durable session record. Once no pane remains, the same chord twice permanently deletes that record and membership."},
 		{"F3", "Re-read everything: sessions, the terminal preview, and the selected workstream's notes and files."},
 		{"Ctrl-S / F2", "Open settings."},

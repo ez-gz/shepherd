@@ -29,6 +29,10 @@ type Config struct {
 	// call after a session's first completed turn. Generated titles are never
 	// persisted, and the feature stays inert without OPENAI_API_KEY.
 	AutomaticTitle bool `json:"automatic_title"`
+	// ListStyle names the dashboard's session-row renderer (trimmed, lowercased;
+	// empty means unset). Unknown names never fail Load so older binaries can
+	// still open configs saved by newer versions; the UI registry resolves it.
+	ListStyle string `json:"list_style,omitempty"`
 }
 
 // BriefConfig chooses what fills the one-line summary in a session row. Each
@@ -154,6 +158,7 @@ func (s Store) Load() (Config, error) {
 		ComposerKeys   json.RawMessage     `json:"composer_keys"`
 		Brief          json.RawMessage     `json:"brief"`
 		AutomaticTitle *bool               `json:"automatic_title"`
+		ListStyle      *string             `json:"list_style"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
@@ -204,6 +209,9 @@ func (s Store) Load() (Config, error) {
 	if disk.AutomaticTitle != nil {
 		settings.AutomaticTitle = *disk.AutomaticTitle
 	}
+	if disk.ListStyle != nil {
+		settings.ListStyle = strings.ToLower(strings.TrimSpace(*disk.ListStyle))
+	}
 	return applyEnvironment(settings)
 }
 
@@ -221,15 +229,62 @@ func (s Store) Ensure() error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("inspect settings %q: %w", s.Path, err)
 	}
-	if err := os.MkdirAll(filepath.Dir(s.Path), 0o700); err != nil {
-		return fmt.Errorf("create settings directory: %w", err)
-	}
 	data, err := json.MarshalIndent(Default(), "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode default settings: %w", err)
 	}
 	data = append(data, '\n')
-	temporary, err := os.CreateTemp(filepath.Dir(s.Path), ".config-*.json")
+	return writeFileAtomically(s.Path, data)
+}
+
+// SaveListStyle persists only the "list_style" JSON key while leaving every
+// other key in config.json untouched (and never baking environment overrides
+// onto disk). Malformed existing JSON files are refused rather than overwritten.
+func (s Store) SaveListStyle(style string) error {
+	if strings.TrimSpace(s.Path) == "" {
+		return errors.New("settings path is empty")
+	}
+	normalized := strings.ToLower(strings.TrimSpace(style))
+	raw := map[string]json.RawMessage{}
+	data, err := os.ReadFile(s.Path)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("read settings %q: %w", s.Path, err)
+		}
+	} else {
+		decoder := json.NewDecoder(bytes.NewReader(data))
+		if err := decoder.Decode(&raw); err != nil {
+			return fmt.Errorf("parse settings %q: %w", s.Path, err)
+		}
+		if err := requireEOF(decoder); err != nil {
+			return fmt.Errorf("parse settings %q: %w", s.Path, err)
+		}
+		if raw == nil {
+			return fmt.Errorf("parse settings %q: must be a JSON object", s.Path)
+		}
+	}
+	if normalized == "" {
+		delete(raw, "list_style")
+	} else {
+		encoded, err := json.Marshal(normalized)
+		if err != nil {
+			return fmt.Errorf("encode list_style: %w", err)
+		}
+		raw["list_style"] = encoded
+	}
+	out, err := json.MarshalIndent(raw, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode settings: %w", err)
+	}
+	out = append(out, '\n')
+	return writeFileAtomically(s.Path, out)
+}
+
+func writeFileAtomically(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("create settings directory: %w", err)
+	}
+	temporary, err := os.CreateTemp(filepath.Dir(path), ".config-*.json")
 	if err != nil {
 		return fmt.Errorf("create settings temporary file: %w", err)
 	}
@@ -250,7 +305,7 @@ func (s Store) Ensure() error {
 	if err := temporary.Close(); err != nil {
 		return fmt.Errorf("close settings temporary file: %w", err)
 	}
-	if err := os.Rename(temporaryPath, s.Path); err != nil {
+	if err := os.Rename(temporaryPath, path); err != nil {
 		return fmt.Errorf("install settings file: %w", err)
 	}
 	return nil
@@ -638,6 +693,7 @@ var reservedComposerKeys = map[string]string{
 	// Lifecycle, screens, and panels.
 	"ctrl+c": "quit the dashboard",
 	"ctrl+g": "enter layout resize mode",
+	"ctrl+l": "cycle the session list style",
 	"ctrl+s": "open settings",
 	"ctrl+x": "stop a session's runtime, and then delete its record",
 	"esc":    "discard a draft, leave new-session mode, cancel an edit, or reset selection",
