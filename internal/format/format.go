@@ -120,7 +120,7 @@ func SanitizeSGR(value string) string {
 			continue
 		}
 		if isSafeSGR(seq) {
-			out.WriteString(seq)
+			writeBoundedSGR(&out, seq[2:len(seq)-1])
 			continue
 		}
 		if len(seq) > 0 && (seq[0] == ansi.ESC || (seq[0] >= 0x80 && seq[0] <= 0x9f)) {
@@ -146,6 +146,66 @@ func isSafeSGR(seq string) bool {
 		}
 	}
 	return true
+}
+
+// MaxSGRParams bounds the parameters (including ':' sub-parameters) in any SGR
+// sequence the preview emits. Terminal renderers decode into fixed-size
+// parameter buffers (charmbracelet/x/ansi uses 32 and panics past it), so pane
+// output must never reach them with more.
+const MaxSGRParams = 16
+
+// SGRUnits splits SGR parameters into self-contained attributes, keeping
+// extended colors (38/48/58 with 5;n or 2;r;g;b) together so they can be
+// re-emitted or split across sequences without changing their meaning. An
+// empty parameter string yields a single reset unit.
+func SGRUnits(params string) []string {
+	tokens := strings.Split(params, ";")
+	units := make([]string, 0, len(tokens))
+	for index := 0; index < len(tokens); {
+		step := 1
+		if token := tokens[index]; (token == "38" || token == "48" || token == "58") && index+1 < len(tokens) {
+			switch tokens[index+1] {
+			case "5":
+				step = 3
+			case "2":
+				step = 5
+			}
+		}
+		step = min(step, len(tokens)-index)
+		units = append(units, strings.Join(tokens[index:index+step], ";"))
+		index += step
+	}
+	return units
+}
+
+// SGRParamCount counts the parameter slots a unit occupies in a decoder.
+func SGRParamCount(unit string) int {
+	return strings.Count(unit, ";") + strings.Count(unit, ":") + 1
+}
+
+// writeBoundedSGR re-emits SGR parameters as one or more sequences of at most
+// MaxSGRParams parameters each, dropping any single unit that cannot fit.
+func writeBoundedSGR(out *strings.Builder, params string) {
+	var chunk []string
+	count := 0
+	flush := func() {
+		if len(chunk) > 0 {
+			out.WriteString("\x1b[" + strings.Join(chunk, ";") + "m")
+			chunk, count = chunk[:0], 0
+		}
+	}
+	for _, unit := range SGRUnits(params) {
+		size := SGRParamCount(unit)
+		if size > MaxSGRParams {
+			continue
+		}
+		if count+size > MaxSGRParams {
+			flush()
+		}
+		chunk = append(chunk, unit)
+		count += size
+	}
+	flush()
 }
 
 // OneLine collapses sanitized text onto a single line, which is what a table
