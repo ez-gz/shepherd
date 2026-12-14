@@ -179,3 +179,18 @@ func TestCompactPathOnlyRewritesTheHomePrefix(t *testing.T) {
 		t.Errorf("CompactPath outside home = %q, want %q", got, "/etc/hosts")
 	}
 }
+
+func TestSanitizeSGRSplitsLongSequencesWithoutBreakingColors(t *testing.T) {
+	long := "\x1b[" + strings.Repeat("38;2;1;2;3;", 5) + "1;3m"
+	got := SanitizeSGR(long + "x")
+	want := "\x1b[38;2;1;2;3;38;2;1;2;3;38;2;1;2;3m\x1b[38;2;1;2;3;38;2;1;2;3;1;3mx"
+	if got != want {
+		t.Fatalf("SanitizeSGR = %q, want %q", got, want)
+	}
+	if got := SanitizeSGR("\x1b[" + strings.Repeat(":1", 20) + "mx"); got != "x" {
+		t.Fatalf("oversized single unit kept: %q", got)
+	}
+	if got := SanitizeSGR("\x1b[mx"); got != "\x1b[mx" {
+		t.Fatalf("bare reset changed: %q", got)
+	}
+}

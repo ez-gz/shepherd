@@ -1856,24 +1856,22 @@ func (m Model) renderDetailLines(width, height int) []string {
 	}
 	outputRoom := height - len(lines)
 	if outputRoom > 0 {
-		var previewLines []string
+		var preview []string
 		switch {
 		case !selected.Available() || selected.Status == control.StatusDegraded:
-			previewLines = wrapLines(format.Sanitize(unavailableMessage(selected)), contentWidth)
+			preview = renderPreviewLines(format.Sanitize(unavailableMessage(selected)), contentWidth, outputRoom)
 		case m.previewID != selected.ID:
-			previewLines = wrapLines("loading terminal preview…", contentWidth)
+			preview = renderPreviewLines("loading terminal preview…", contentWidth, outputRoom)
 		default:
-			previewLines = wrapLines(format.SanitizeSGR(m.preview), contentWidth)
+			preview = renderPreviewLines(format.SanitizeSGR(m.preview), contentWidth, outputRoom)
+			// Pane output is untrusted and the renderer panics on some
+			// malformed escapes, killing the whole dashboard. Anything that
+			// does not decode cleanly is shown as plain text instead.
+			if !decodesSafely(preview) {
+				preview = renderPreviewLines(format.Sanitize(m.preview), contentWidth, outputRoom)
+			}
 		}
-		if len(previewLines) == 0 {
-			previewLines = []string{"terminal preview is empty"}
-		}
-		if len(previewLines) > outputRoom {
-			previewLines = previewLines[len(previewLines)-outputRoom:]
-		}
-		for _, line := range previewLines {
-			lines = append(lines, " "+truncatePreviewLine(line, contentWidth))
-		}
+		lines = append(lines, preview...)
 	}
 	for len(lines) < height {
 		lines = append(lines, "")
@@ -2764,8 +2762,30 @@ func truncatePreviewLine(value string, width int) string {
 	return truncatePlain(value, width)
 }
 
+// sgrState tracks the styling that is active at the end of the text consumed
+// so far, so that a wrapped continuation line can reopen it. It keeps one
+// value per attribute slot rather than a history of codes, which bounds the
+// reopening prefix no matter how much styling the pane emitted.
 type sgrState struct {
-	codes []string
+	attrs      [len(sgrAttributeSlots)]string
+	fg, bg, ul string
+}
+
+// sgrAttributeSlots maps each SGR attribute code to the slot it occupies; the
+// slot's off code clears it.
+var sgrAttributeSlots = [...]struct {
+	on  []int
+	off int
+}{
+	{on: []int{1}, off: 22},
+	{on: []int{2}, off: 22},
+	{on: []int{3}, off: 23},
+	{on: []int{4, 21}, off: 24},
+	{on: []int{5, 6}, off: 25},
+	{on: []int{7}, off: 27},
+	{on: []int{8}, off: 28},
+	{on: []int{9}, off: 29},
+	{on: []int{53}, off: 55},
 }
 
 func (s *sgrState) consume(value string) {
@@ -2790,49 +2810,109 @@ func (s *sgrState) consume(value string) {
 }
 
 func (s *sgrState) apply(params string) {
-	if params == "" {
-		s.codes = nil
-		return
-	}
-	tokens := strings.Split(params, ";")
-	for i := 0; i < len(tokens); {
-		tok := tokens[i]
-		if tok == "" || tok == "0" {
-			s.codes = nil
-			i++
-			continue
+	for _, unit := range format.SGRUnits(params) {
+		head := unit
+		if index := strings.IndexAny(head, ";:"); index >= 0 {
+			head = head[:index]
 		}
-		unit := tok
-		step := 1
-		if (tok == "38" || tok == "48" || tok == "58") && i+1 < len(tokens) {
-			switch tokens[i+1] {
-			case "5":
-				if i+2 < len(tokens) {
-					unit = strings.Join(tokens[i:i+3], ";")
-					step = 3
-				}
-			case "2":
-				if i+4 < len(tokens) {
-					unit = strings.Join(tokens[i:i+5], ";")
-					step = 5
-				}
+		code := 0
+		if head != "" {
+			parsed, err := strconv.Atoi(head)
+			if err != nil {
+				continue
 			}
+			code = parsed
 		}
-		i += step
-		if len(s.codes) == 0 || s.codes[len(s.codes)-1] != unit {
-			s.codes = append(s.codes, unit)
-			if len(s.codes) > 16 {
-				s.codes = append(s.codes[:0], s.codes[len(s.codes)-16:]...)
+		switch {
+		case code == 0:
+			*s = sgrState{}
+		case code >= 30 && code <= 37, code >= 90 && code <= 97, code == 38:
+			s.fg = unit
+		case code == 39:
+			s.fg = ""
+		case code >= 40 && code <= 47, code >= 100 && code <= 107, code == 48:
+			s.bg = unit
+		case code == 49:
+			s.bg = ""
+		case code == 58:
+			s.ul = unit
+		case code == 59:
+			s.ul = ""
+		default:
+			for slot, attribute := range sgrAttributeSlots {
+				if code == attribute.off {
+					s.attrs[slot] = ""
+				} else if slices.Contains(attribute.on, code) {
+					s.attrs[slot] = unit
+				}
 			}
 		}
 	}
 }
 
+// prefix reopens the active styling. Each part is its own sequence, so no
+// sequence exceeds format.MaxSGRParams.
 func (s *sgrState) prefix() string {
-	if len(s.codes) == 0 {
-		return ""
+	var out strings.Builder
+	var attrs []string
+	for _, attr := range s.attrs {
+		if attr != "" {
+			attrs = append(attrs, attr)
+		}
 	}
-	return "\x1b[" + strings.Join(s.codes, ";") + "m"
+	for _, part := range []string{strings.Join(attrs, ";"), s.fg, s.bg, s.ul} {
+		if part != "" {
+			out.WriteString("\x1b[" + part + "m")
+		}
+	}
+	return out.String()
+}
+
+// renderPreviewLines wraps sanitized pane text, keeps the last room lines and
+// fits each to width, ending styled lines in a reset.
+func renderPreviewLines(value string, width, room int) []string {
+	lines := wrapLines(value, width)
+	if len(lines) == 0 {
+		lines = []string{"terminal preview is empty"}
+	}
+	if len(lines) > room {
+		lines = lines[len(lines)-room:]
+	}
+	rendered := make([]string, 0, len(lines))
+	for _, line := range lines {
+		rendered = append(rendered, " "+truncatePreviewLine(line, width))
+	}
+	return rendered
+}
+
+// decodesSafely reports whether every line decodes with the same bounded
+// parser the renderer uses, without panicking, with no sequence carrying more
+// than format.MaxSGRParams parameters, and with no escape left open.
+func decodesSafely(lines []string) (ok bool) {
+	defer func() {
+		if recover() != nil {
+			ok = false
+		}
+	}()
+	parser := ansi.NewParser()
+	for _, line := range lines {
+		var state byte
+		for remaining := line; len(remaining) > 0; {
+			parser.Reset()
+			seq, _, n, newState := ansi.DecodeSequence(remaining, state, parser)
+			if n <= 0 {
+				return false
+			}
+			if len(seq) > 0 && seq[0] == ansi.ESC && len(parser.Params()) > format.MaxSGRParams {
+				return false
+			}
+			remaining, state = remaining[n:], newState
+		}
+		if state != ansi.NormalState {
+			return false
+		}
+	}
+	return true
 }
 
 func ensureTrailingReset(value string) string {
